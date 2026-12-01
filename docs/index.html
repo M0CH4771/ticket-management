@@ -311,7 +311,7 @@ function duplicateWarning(liveId,numbers,excludeId){
   return !conflicts.length||Boolean($('duplicate-ack')?.checked);
 }
 function myTickets(liveId){return (data.tickets||[]).filter(t=>t.liveId===liveId&&t.memberId===data.me.id)}
-function myTicketSummary(liveId){const mine=myTickets(liveId),own=mine.filter(t=>t.status==='自分用').map(t=>String(t.number||'番号未入力')).sort((a,b)=>a.localeCompare(b,'ja',{numeric:true}));return `<span>自分用 <strong>${own.length?own.map(esc).join('、'):'未登録'}</strong></span><span>自分の余り <strong>${mine.filter(t=>t.status==='余り').length}枚</strong></span>`}
+function myTicketSummary(liveId){const mine=myTickets(liveId),numbers=status=>mine.filter(t=>t.status===status).map(t=>String(t.number||'番号未入力')).sort((a,b)=>a.localeCompare(b,'ja',{numeric:true})),own=numbers('自分用'),gone=numbers('捌けた');return `<span>自分用 <strong>${own.length?own.map(esc).join('、'):'未登録'}</strong></span><span>自分の余り <strong>${mine.filter(t=>t.status==='余り').length}枚</strong></span>${gone.length?`<span>捌けた <strong>${gone.map(esc).join('、')}</strong></span>`:''}`}
 function matchesMyFilter(l){const status=data.attendance?.find(a=>a.liveId===l.id&&a.memberId===data.me.id)?.status;return myFilter==='すべて'||(myFilter==='参戦予定'&&status==='参戦')||(myFilter==='未回答'&&!status)||(myFilter==='自分の余りあり'&&myTickets(l.id).some(t=>t.status==='余り'))}
 function surplusText(l){
   const tickets=(data.tickets||[]).filter(t=>t.liveId===l.id&&t.status==='余り');
