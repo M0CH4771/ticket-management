@@ -15,7 +15,7 @@
 <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.13.2/firebase-app.js">
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.13.2/firebase-auth.js">
-<link rel="stylesheet" href="./styles.css?v=20261116b"></head><body><div id="startup-screen" class="startup-screen" role="status" aria-label="読み込み中">
+<link rel="stylesheet" href="./styles.css?v=20261201"></head><body><div id="startup-screen" class="startup-screen" role="status" aria-label="読み込み中">
   <div class="startup-content"><div class="startup-mark"><svg viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" fill="#12233f"/><defs><mask id="startup-hole"><rect x="-400" y="-400" width="800" height="800" fill="#fff"/><polygon points="-49.5,-54.0 -35.4,-15.4 5.7,-13.9 -26.7,11.4 -15.4,50.9 -49.5,28.0 -83.6,50.9 -72.3,11.4 -104.7,-13.9 -63.6,-15.4" fill="#000"/></mask></defs><g transform="translate(244 262) scale(1.04) rotate(-12)"><path class="ticket" d="M-145.0,-95.0 H61.0 A22,22 0 0 1 83.0,-73.0 V73.0 A22,22 0 0 1 61.0,95.0 H-145.0 A22,22 0 0 1 -167.0,73.0 V26.0 A26,26 0 0 0 -167.0,-26.0 V-73.0 A22,22 0 0 1 -145.0,-95.0 Z" fill="#ffffff" mask="url(#startup-hole)"/><circle cx="83.0" cy="-77.0" r="6.5" fill="#12233f"/><circle cx="83.0" cy="-51.3" r="6.5" fill="#12233f"/><circle cx="83.0" cy="-25.7" r="6.5" fill="#12233f"/><circle cx="83.0" cy="0.0" r="6.5" fill="#12233f"/><circle cx="83.0" cy="25.7" r="6.5" fill="#12233f"/><circle cx="83.0" cy="51.3" r="6.5" fill="#12233f"/><circle cx="83.0" cy="77.0" r="6.5" fill="#12233f"/><g class="stub-tear"><g class="stub" transform="translate(99.0 8) rotate(11 0 95.0)"><path d="M22,-95.0 H74 A22,22 0 0 1 96,-73.0 V-26.0 A26,26 0 0 0 96,26.0 V73.0 A22,22 0 0 1 74,95.0 H22 A22,22 0 0 1 0,73.0 V-73.0 A22,22 0 0 1 22,-95.0 Z" fill="#ff5b45"/></g></g></g></svg></div><strong class="startup-title">Ticket Management</strong></div>
 </div>
 <script id="startup-once">try{var d=new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Tokyo'});if(localStorage.getItem('ticket-startup-day')===d)document.getElementById('startup-screen').remove();else localStorage.setItem('ticket-startup-day',d)}catch(e){}</script>
@@ -270,10 +270,10 @@ function handleHistory(){if($('modal').open){closeModal()}history.replaceState({
 function attendanceDropdown(l){
   const entries=new Map((data.attendance||[]).filter(a=>a.liveId===l.id).map(a=>[a.memberId,a.status]));
   const attending=data.members.filter(m=>entries.get(m.id)==='参戦').length;
-  const surplus=new Map(),personal=new Map();if(!data.members)return '';
+  const surplus=new Map(),personal=new Map(),gone=new Map();if(!data.members)return '';
   for(const ticket of data.tickets||[]){
     if(ticket.liveId!==l.id)continue;
-    const target=ticket.status==='余り'?surplus:ticket.status==='自分用'?personal:null;
+    const target=ticket.status==='余り'?surplus:ticket.status==='自分用'?personal:ticket.status==='捌けた'?gone:null;
     if(!target)continue;
     if(!target.has(ticket.memberId))target.set(ticket.memberId,[]);
     target.get(ticket.memberId).push(String(ticket.number||''));
@@ -282,7 +282,7 @@ function attendanceDropdown(l){
     const values=map.get(id)||[];
     return values.length?`<span class="attendance-numbers" aria-label="${label}の整理番号">${[...values].sort((a,b)=>a.localeCompare(b,'ja',{numeric:true})).map(n=>esc(n||'番号未入力')).join('、')}</span>`:'';
   };
-  return `<details class="tile-attendance"><summary>みんなの予定 <span>${attending}人参戦</span></summary><ul>${data.members.map(m=>`<li><span class="attendance-name">${esc(m.name)}</span><strong class="attendance-status">${esc(entries.get(m.id)||'未回答')}</strong><span class="attendance-personal">自分用${(personal.get(m.id)||[]).length}枚${numbers(personal,m.id,'自分用')}</span><span class="attendance-surplus">余り${(surplus.get(m.id)||[]).length}枚${numbers(surplus,m.id,'余り')}</span></li>`).join('')||'<li>メンバー未登録</li>'}</ul><div class="attendance-actions"><button type="button" class="copy-surplus" data-copy-surplus="${esc(l.id)}">余り情報をコピー</button></div></details>`;
+  return `<details class="tile-attendance"><summary>みんなの予定 <span>${attending}人参戦</span></summary><ul>${data.members.map(m=>`<li><span class="attendance-name">${esc(m.name)}</span><strong class="attendance-status">${esc(entries.get(m.id)||'未回答')}</strong><span class="attendance-personal">自分用${(personal.get(m.id)||[]).length}枚${numbers(personal,m.id,'自分用')}</span><span class="attendance-surplus">余り${(surplus.get(m.id)||[]).length}枚${numbers(surplus,m.id,'余り')}</span>${(gone.get(m.id)||[]).length?`<span class="attendance-gone">捌けた${gone.get(m.id).length}枚${numbers(gone,m.id,'捌けた')}</span>`:''}</li>`).join('')||'<li>メンバー未登録</li>'}</ul><div class="attendance-actions"><button type="button" class="copy-surplus" data-copy-surplus="${esc(l.id)}">余り情報をコピー</button></div></details>`;
 }
 function japanDay(now=new Date()){return now.toLocaleDateString('sv-SE',{timeZone:'Asia/Tokyo'})}
 function nextDay(day){return new Date(Date.parse(day+'T00:00:00Z')+86400000).toISOString().slice(0,10)}
@@ -311,7 +311,7 @@ function duplicateWarning(liveId,numbers,excludeId){
   return !conflicts.length||Boolean($('duplicate-ack')?.checked);
 }
 function myTickets(liveId){return (data.tickets||[]).filter(t=>t.liveId===liveId&&t.memberId===data.me.id)}
-function myTicketSummary(liveId){const mine=myTickets(liveId),numbers=status=>mine.filter(t=>t.status===status).map(t=>String(t.number||'番号未入力')).sort((a,b)=>a.localeCompare(b,'ja',{numeric:true})),own=numbers('自分用'),gone=numbers('捌けた');return `<span>自分用 <strong>${own.length?own.map(esc).join('、'):'未登録'}</strong></span><span>自分の余り <strong>${mine.filter(t=>t.status==='余り').length}枚</strong></span>${gone.length?`<span>捌けた <strong>${gone.map(esc).join('、')}</strong></span>`:''}`}
+function myTicketSummary(liveId){const mine=myTickets(liveId),own=mine.filter(t=>t.status==='自分用').map(t=>String(t.number||'番号未入力')).sort((a,b)=>a.localeCompare(b,'ja',{numeric:true}));return `<span>自分用 <strong>${own.length?own.map(esc).join('、'):'未登録'}</strong></span><span>自分の余り <strong>${mine.filter(t=>t.status==='余り').length}枚</strong></span>`}
 function matchesMyFilter(l){const status=data.attendance?.find(a=>a.liveId===l.id&&a.memberId===data.me.id)?.status;return myFilter==='すべて'||(myFilter==='参戦予定'&&status==='参戦')||(myFilter==='未回答'&&!status)||(myFilter==='自分の余りあり'&&myTickets(l.id).some(t=>t.status==='余り'))}
 function surplusText(l){
   const tickets=(data.tickets||[]).filter(t=>t.liveId===l.id&&t.status==='余り');
