@@ -361,6 +361,61 @@ async function lineHook(body, secret = 'line-secret') {
   assert.equal(JSON.parse(outbound.find(r => r.url.endsWith('/push')).init.body).messages[0].type, 'text');
   console.log('PASS: LINE link codes (group only, once, throttled, full-width), 21:00 mentions via textV2, plain fallback on 400, braces escaped, 12:00 unchanged, unlink');
 
+  // Second official account (one per LINE group). It stays silent until an admin turns on 「グループごとに分けて送る」.
+  env.LINE_CHANNEL_ACCESS_TOKEN_2 = 'line-token-2'; env.LINE_CHANNEL_SECRET_2 = 'line-secret-2';
+  const base = { dayTime: '12:00', nightTime: '21:00', dayMode: 'all', nightMode: 'unconfirmed' };
+  let admin = await call('admin@example.com', 'getAdminSettings');
+  assert.equal(admin.split, false);
+  assert.deepEqual(admin.channels.map(c => [c.n, c.ready, c.groupLinked]), [[1, true, true], [2, true, false]]);
+  await rejects(call('admin@example.com', 'saveAdminSettings', { ...base, split: true, channelGroups: { 1: ['グループA'], 2: ['グループB'] } }), /準備/);
+  assert.equal((await lineHook(join('Cpsycho'), 'line-secret-2')).status, 200);
+  assert.equal(env.DB.raw.prepare("SELECT value FROM settings WHERE key = 'line_group_id_2'").get().value, 'Cpsycho');
+  assert.equal(env.DB.raw.prepare("SELECT value FROM settings WHERE key = 'line_group_id'").get().value, 'Cgroup1', 'group 1 unchanged');
+  for (const [title, groups] of [['Aだけ公演', ['グループA']], ['Bだけ公演', ['グループB']], ['AB対バン', ['グループA', 'グループB']], ['Zだけ公演', ['グループZ']]])
+    await call('alice@example.com', 'saveData', A, 'live', { title, date: later, lotteryDeadline: today, requiredThrows: '1', purchaseUrl: '', groups }, fast);
+  const pushesBy = () => outbound.filter(r => r.url.endsWith('/push')).map(r => ({ to: JSON.parse(r.init.body).to, auth: r.init.headers.authorization, text: JSON.parse(r.init.body).messages[0].text }));
+  const resetLineState = () => env.DB.raw.prepare("DELETE FROM settings WHERE key IN ('line_state', 'line_state_2')").run();
+  // Not split yet: exactly as before, one push to group 1 with every event.
+  resetLineState(); outbound.length = 0;
+  await __test.sendDeadlineNotifications(env, new Date(today + 'T12:10:00+09:00'));
+  let sent = pushesBy();
+  assert.deepEqual(sent.map(x => x.to), ['Cgroup1']);
+  for (const t of ['Aだけ公演', 'Bだけ公演', 'AB対バン', 'Zだけ公演']) assert.match(sent[0].text, new RegExp(t));
+  assert.doesNotMatch(sent[0].text, /すべてのLINEグループ/);
+  // Linking also works in group 2 and is answered by the second bot.
+  const codeB = (await call('bob@example.com', 'unlinkLine', B)).code;
+  outbound.length = 0;
+  await lineHook({ events: [{ type: 'message', replyToken: 'r2', source: { type: 'group', groupId: 'Cpsycho', userId: 'U' + 'd'.repeat(32) }, message: { type: 'text', text: '連携 ' + codeB } }] }, 'line-secret-2');
+  const rep2 = outbound.find(r => r.url.endsWith('/reply'));
+  assert.equal(rep2.init.headers.authorization, 'Bearer line-token-2'); assert.match(JSON.parse(rep2.init.body).messages[0].text, /Bobさん/);
+  // Turn on splitting: each LINE group only gets its 出演グループ; 対バン goes to both; unhandled/unregistered goes to both with a note.
+  await rejects(call('admin@example.com', 'saveAdminSettings', { ...base, split: true, channelGroups: { 1: ['グループA'], 2: [] } }), /2つ以上/);
+  await rejects(call('bob@example.com', 'saveAdminSettings', { ...base, split: true }), /管理者/);
+  admin = await call('admin@example.com', 'saveAdminSettings', { ...base, split: true, channelGroups: { 1: ['グループA'], 2: ['グループB'] } });
+  assert.equal(admin.split, true); assert.deepEqual(admin.channels.map(c => c.groups), [['グループA'], ['グループB']]);
+  resetLineState(); outbound.length = 0;
+  await __test.sendDeadlineNotifications(env, new Date(today + 'T12:10:00+09:00'));
+  sent = pushesBy();
+  assert.deepEqual(sent.map(x => [x.to, x.auth]), [['Cgroup1', 'Bearer line-token'], ['Cpsycho', 'Bearer line-token-2']]);
+  const [g1, g2] = sent.map(x => x.text);
+  assert.match(g1, /Aだけ公演/); assert.doesNotMatch(g1, /Bだけ公演/); assert.match(g1, /AB対バン/); assert.match(g1, /Zだけ公演/);
+  assert.match(g2, /Bだけ公演/); assert.doesNotMatch(g2, /Aだけ公演/); assert.match(g2, /AB対バン/); assert.match(g2, /Zだけ公演/);
+  assert.match(g1, /企画\n出演グループ：未登録\n※出演グループが未登録のため、すべてのLINEグループに送っています/);
+  assert.match(g2, /出演グループ：未登録\n※出演グループが未登録のため/);
+  assert.doesNotMatch(g1.split('Zだけ公演')[1].split('\n\n')[0], /※出演グループが未登録/, 'note only for events with no 出演グループ');
+  // Both groups keep their own once-a-day state; a second run sends nothing.
+  outbound.length = 0;
+  await __test.sendDeadlineNotifications(env, new Date(today + 'T12:20:00+09:00'));
+  assert.equal(pushesBy().length, 0);
+  // Back to one group.
+  await call('admin@example.com', 'saveAdminSettings', { ...base, split: false });
+  resetLineState(); outbound.length = 0;
+  await __test.sendDeadlineNotifications(env, new Date(today + 'T12:10:00+09:00'));
+  assert.deepEqual(pushesBy().map(x => x.to), ['Cgroup1']);
+  delete env.LINE_CHANNEL_ACCESS_TOKEN_2; delete env.LINE_CHANNEL_SECRET_2;
+  env.DB.raw.prepare("DELETE FROM events WHERE title IN ('Aだけ公演', 'Bだけ公演', 'AB対バン', 'Zだけ公演')").run();
+  console.log('PASS: second LINE official account: same webhook URL, own group, own replies; silent until split is on; split routes by 出演グループ (対バン both, unregistered both + note); back to one group');
+
   // Web push: per-device groups, one send per day, unregistered tokens disabled.
   const device = { id: crypto.randomUUID(), secret: 'a'.repeat(64), token: 'fcm:token-1' };
   await rejects(call('alice@example.com', 'savePushSubscription', B, device), /登録されたメンバー/);

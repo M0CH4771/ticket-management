@@ -13,6 +13,7 @@
  *   ADMIN_EMAILS            comma-separated Google accounts that are always admins
  *   ALLOWED_ORIGINS         comma-separated site origins (default https://m0ch4771.github.io)
  *   LINE_CHANNEL_SECRET, LINE_CHANNEL_ACCESS_TOKEN        (secrets, optional)
+ *   LINE_CHANNEL_SECRET_2.._5, LINE_CHANNEL_ACCESS_TOKEN_2.._5 (secrets, optional: more LINE groups, one official account each)
  *   PUSH_VAPID_PUBLIC_KEY, PUSH_SERVICE_ACCOUNT (secret)  (optional Web push)
  */
 
@@ -399,8 +400,15 @@ async function adminSettings(db) {
   return { dayTime: s.line_day_time || LINE_DEFAULTS.line_day_time, nightTime: s.line_night_time || LINE_DEFAULTS.line_night_time,
     dayMode: s.line_day_mode || LINE_DEFAULTS.line_day_mode, nightMode: s.line_night_mode || LINE_DEFAULTS.line_night_mode };
 }
-async function getAdminSettings({ db, me }) { requireAdmin(me, '管理者のみ設定を確認できます'); return adminSettings(db); }
-async function saveAdminSettings({ db, me }, settings) {
+async function getAdminSettings({ db, me, env }) {
+  requireAdmin(me, '管理者のみ設定を確認できます');
+  const events = await all(db, 'SELECT groups FROM events WHERE archived = 0');
+  const channels = await lineChannels(env, db);
+  return { ...await adminSettings(db), split: channels.split,
+    channels: channels.map(c => ({ n: c.n, ready: !!(c.token && c.secret), groupLinked: !!c.groupId, groups: c.groups })),
+    allGroups: [...new Set(events.flatMap(e => readGroups(e.groups)))].sort((a, b) => a.localeCompare(b, 'ja')) };
+}
+async function saveAdminSettings({ db, me, env }, settings) {
   requireAdmin(me, '管理者のみ設定を変更できます');
   const s = settings || {};
   const time = value => {
@@ -413,8 +421,24 @@ async function saveAdminSettings({ db, me }, settings) {
   if (minutes(nightTime) - minutes(dayTime) < 60) throw new AppError('昼の配信時刻は夜より1時間以上前に設定してください');
   const mode = value => { if (!['all', 'unconfirmed'].includes(value)) throw new AppError('通知内容を選択してください'); return value; };
   const values = { line_day_time: dayTime, line_night_time: nightTime, line_day_mode: mode(s.dayMode), line_night_mode: mode(s.nightMode) };
+  // Which 出演グループ each LINE group (official account) handles. Empty = every event.
+  if (typeof s.split === 'boolean') {
+    if (s.split) {
+      const ready = (await lineChannels(env, db)).filter(c => c.token && c.secret && c.groupId);
+      if (ready.length < 2) throw new AppError('2つ目のLINEグループの準備（鍵の登録とボットの招待）が終わってから、分けて送る設定をオンにしてください');
+      const assigned = Object.values(s.channelGroups || {}).filter(g => Array.isArray(g) && g.length).length;
+      if (assigned < 2) throw new AppError('分けて送るときは、2つ以上のLINEグループに担当の出演グループを選んでください');
+    }
+    values.line_split = s.split ? '1' : '0';
+  }
+  if (s.channelGroups && typeof s.channelGroups === 'object') {
+    for (const [n, groups] of Object.entries(s.channelGroups)) {
+      if (!/^[1-5]$/.test(n)) throw new AppError('LINEの送り先が無効です');
+      values['line_groups_' + n] = JSON.stringify(validateGroups(groups));
+    }
+  }
   await db.batch(Object.entries(values).map(([k, v]) => putSetting(db, k, v)));
-  return adminSettings(db);
+  return getAdminSettings({ db, me, env });
 }
 
 // One-time move from the spreadsheet: the JSON written by exportForMigration() in Code.gs.
@@ -588,13 +612,16 @@ function pushBody(lives) {
 // textV2 treats {name} as a placeholder, so braces in user-entered text are swapped out when mentions are used.
 const v2Safe = s => String(s).replace(/\{/g, '｛').replace(/\}/g, '｝');
 const v2Url = s => String(s).replace(/\{/g, '%7B').replace(/\}/g, '%7D');
-const lineEventLines = (l, v2 = false) => {
+const lineEventLines = (l, v2 = false, multi = false) => {
   const t = v2 ? v2Safe : String, u = v2 ? v2Url : String;
-  return ['', '開催日：' + slash(l.date), 'イベント名：' + t(l.title), '出演グループ：' + (readGroups(l.groups).map(t).join('、') || '未登録'), 'チケットURL：' + (l.purchase_url ? u(l.purchase_url) : '未登録'), '枠数：' + (l.required_throws !== '' ? t(l.required_throws) + '枚' : '未設定')];
+  const groups = readGroups(l.groups);
+  return ['', '開催日：' + slash(l.date), 'イベント名：' + t(l.title), '出演グループ：' + (groups.map(t).join('、') || '未登録'),
+    ...(multi && !groups.length ? ['※出演グループが未登録のため、すべてのLINEグループに送っています。チケマネで出演グループを登録してください'] : []),
+    'チケットURL：' + (l.purchase_url ? u(l.purchase_url) : '未登録'), '枠数：' + (l.required_throws !== '' ? t(l.required_throws) + '枚' : '未設定')];
 };
 const LINE_MENTION_MAX = 100;
 // mentions (Map memberId -> LINE userId) turns linked members' names into mentions and returns a textV2 message.
-async function lineBody(db, events, mode, mentions = null) {
+async function lineBody(db, events, mode, mentions = null, multi = false) {
   const v2 = !!mentions, substitution = {}; let mentioned = 0;
   const nameOf = (m, live) => {
     const eventGroups = new Set(readGroups(live.groups).map(normalizedName));
@@ -618,7 +645,7 @@ async function lineBody(db, events, mode, mentions = null) {
     if (!pending.length) return done('【本日締切】\n申込状況の未確認はありません。');
     for (const item of pending) {
       const before = mentioned, keys = Object.keys(substitution).length;
-      if (!add([...lineEventLines(item.live, v2), '未確認：' + item.names.map(m => nameOf(m, item.live)).join('、')].join('\n'))) {
+      if (!add([...lineEventLines(item.live, v2, multi), '未確認：' + item.names.map(m => nameOf(m, item.live)).join('、')].join('\n'))) {
         // Drop the mentions created for a block that did not fit.
         Object.keys(substitution).slice(keys).forEach(k => delete substitution[k]); mentioned = before;
         break;
@@ -627,35 +654,71 @@ async function lineBody(db, events, mode, mentions = null) {
     if (included < pending.length) lines.push('', 'ほか' + (pending.length - included) + '件（文字数上限のため省略）');
     return done(lines.join('\n'));
   }
-  for (const l of events) if (!add(lineEventLines(l, v2).join('\n'))) break;
+  for (const l of events) if (!add(lineEventLines(l, v2, multi).join('\n'))) break;
   if (included < events.length) lines.push('', 'ほか' + (events.length - included) + '件（文字数上限のため省略）');
   return done(lines.join('\n'));
+}
+/* ---------- LINE destinations: one official account (channel) per LINE group ---------- */
+// Channel 1 uses LINE_CHANNEL_ACCESS_TOKEN / LINE_CHANNEL_SECRET; channel n uses the same names + "_n".
+// Its group ID is saved when the bot joins a group (line_group_id / line_group_id_n), and an admin
+// chooses which 出演グループ it handles (line_groups_n; empty = all events).
+const LINE_CHANNEL_MAX = 5;
+const lineSuffix = n => n === 1 ? '' : '_' + n;
+async function lineChannels(env, db) {
+  const keys = [];
+  keys.push('line_split');
+  for (let n = 1; n <= LINE_CHANNEL_MAX; n++) keys.push('line_group_id' + lineSuffix(n), 'line_state' + lineSuffix(n), 'line_groups_' + n);
+  const s = await getSettings(db, keys), out = [];
+  out.split = s.line_split === '1';
+  for (let n = 1; n <= LINE_CHANNEL_MAX; n++) {
+    const sfx = lineSuffix(n), token = String(env['LINE_CHANNEL_ACCESS_TOKEN' + sfx] || '').trim(), secret = String(env['LINE_CHANNEL_SECRET' + sfx] || '').trim();
+    if (n > 1 && !token && !secret) continue;
+    out.push({ n, sfx, token, secret, groupId: String(env['LINE_GROUP_ID' + sfx] || s['line_group_id' + sfx] || '').trim(),
+      groups: readGroups(s['line_groups_' + n]), stateKey: 'line_state' + sfx, state: s['line_state' + sfx] || '{}' });
+  }
+  return out;
+}
+// Events for one LINE group: those whose 出演グループ it handles. Events with no 出演グループ, or whose
+// groups no LINE group handles, go to every LINE group so nothing is dropped. A LINE group with no
+// groups chosen receives everything.
+function eventsForChannel(lives, channel, active) {
+  if (active.length <= 1 || !channel.groups.length) return lives;
+  const handles = (c, groups) => c.groups.some(g => groups.includes(normalizedName(g)));
+  return lives.filter(l => {
+    const groups = readGroups(l.groups).map(normalizedName);
+    return !groups.length || handles(channel, groups) || !active.some(c => c.groups.length && handles(c, groups));
+  });
 }
 async function sendDeadlineNotifications(env, now = new Date()) {
   const db = env.DB, today = japanToday(now), minute = japanTime(now);
   const lives = dueEvents(await all(db, 'SELECT * FROM events WHERE lottery_deadline = ? AND archived = 0', today), today);
   if (!lives.length) return { line: 'no-events', push: 0 };
   const report = { line: 'skipped', push: 0 };
-  const settingsRow = await getSettings(db, ['line_group_id', 'line_state']);
-  const groupId = String(env.LINE_GROUP_ID || settingsRow.line_group_id || '').trim(), token = String(env.LINE_CHANNEL_ACCESS_TOKEN || '').trim();
-  if (token && groupId) {
+  // Until an admin turns on 「グループごとに分けて送る」, only LINE group 1 is used, exactly as before.
+  const channels = await lineChannels(env, db);
+  const active = channels.filter(c => c.token && c.groupId && (channels.split || c.n === 1));
+  const statuses = [];
+  if (active.length) {
     const settings = await adminSettings(db);
     const minutes = t => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
     const slot = minute >= minutes(settings.nightTime) ? 'night' : minute >= minutes(settings.dayTime) ? 'day' : '';
-    if (slot) {
-      const state = JSON.parse(settingsRow.line_state || '{}');
+    for (const channel of slot ? active : []) {
+      const events = eventsForChannel(lives, channel, active);
+      if (!events.length) continue;
+      const { token, groupId } = channel, multi = active.length > 1;
+      const state = JSON.parse(channel.state || '{}');
       const s = state[slot]?.day === today ? state[slot] : { day: today, attempts: 0, nextAttempt: 0, sent: false, retryKey: uuid() };
       if (!s.sent && s.attempts < 3 && s.nextAttempt <= now.getTime()) {
         s.attempts += 1; s.nextAttempt = now.getTime() + 15 * 60000;
-        state[slot] = s; await putSetting(db, 'line_state', JSON.stringify(state)).run();
+        state[slot] = s; await putSetting(db, channel.stateKey, JSON.stringify(state)).run();
         try {
           const mode = slot === 'day' ? settings.dayMode : settings.nightMode;
-          const plain = { type: 'text', text: await lineBody(db, lives, mode) };
+          const plain = { type: 'text', text: await lineBody(db, events, mode, null, multi) };
           // 21:00 list of members still 未確認: mention the ones who linked their LINE account.
           let message = plain;
           if (slot === 'night' && mode === 'unconfirmed') {
             const links = new Map((await all(db, 'SELECT l.member_id, l.user_id FROM line_links l JOIN members m ON m.id = l.member_id WHERE m.active = 1')).map(r => [r.member_id, r.user_id]));
-            if (links.size) message = await lineBody(db, lives, mode, links);
+            if (links.size) message = await lineBody(db, events, mode, links, multi);
           }
           // The same retry key all day: if LINE accepted a request whose response was lost, the retry gets 409 instead of a duplicate post.
           const post = (msg, key) => fetch('https://api.line.me/v2/bot/message/push', { method: 'POST',
@@ -669,10 +732,11 @@ async function sendDeadlineNotifications(env, now = new Date()) {
           }
           s.sent = response.status === 200 || response.status === 409; s.lastStatus = 'HTTP ' + response.status;
         } catch { s.lastStatus = 'network-error'; }
-        state[slot] = s; await putSetting(db, 'line_state', JSON.stringify(state)).run();
-        report.line = s.lastStatus;
+        state[slot] = s; await putSetting(db, channel.stateKey, JSON.stringify(state)).run();
+        statuses.push((active.length > 1 ? 'LINE' + channel.n + ': ' : '') + s.lastStatus);
       }
     }
+    if (statuses.length) report.line = statuses.join(' / ');
   }
   const config = pushConfig(env), hour = Math.floor(minute / 60);
   if (!config || hour < 12) return report;
@@ -717,26 +781,33 @@ async function scheduled(env, now = new Date()) {
 }
 
 /* ---------- LINE webhook (bot joined a group) ---------- */
-async function lineWebhook(request, env) {
-  const secret = env.LINE_CHANNEL_SECRET;
-  if (typeof secret !== 'string' || !secret) return new Response('Webhook is not configured', { status: 503 });
-  const raw = await request.text();
-  if (raw.length > 100000) return new Response('Payload too large', { status: 413 });
+async function lineSignatureOk(secret, raw, received) {
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const expected = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(raw)))));
-  const received = request.headers.get('x-line-signature') || '';
   let diff = expected.length ^ received.length;
   for (let i = 0; i < Math.max(expected.length, received.length); i++) diff |= (expected.charCodeAt(i) || 0) ^ (received.charCodeAt(i) || 0);
-  if (diff !== 0) return new Response('Invalid signature', { status: 401 });
+  return diff === 0;
+}
+async function lineWebhook(request, env) {
+  // Every official account can use the same webhook URL: the signature tells which one sent it.
+  const secrets = [];
+  for (let n = 1; n <= LINE_CHANNEL_MAX; n++) { const secret = env['LINE_CHANNEL_SECRET' + lineSuffix(n)]; if (typeof secret === 'string' && secret.trim()) secrets.push({ n, sfx: lineSuffix(n), secret: secret.trim() }); }
+  if (!secrets.length) return new Response('Webhook is not configured', { status: 503 });
+  const raw = await request.text();
+  if (raw.length > 100000) return new Response('Payload too large', { status: 413 });
+  const received = request.headers.get('x-line-signature') || '';
+  let channel = null;
+  for (const c of secrets) if (await lineSignatureOk(c.secret, raw, received)) { channel = c; break; }
+  if (!channel) return new Response('Invalid signature', { status: 401 });
   let payload; try { payload = JSON.parse(raw); } catch { return new Response('Invalid JSON', { status: 400 }); }
   const events = Array.isArray(payload.events) ? payload.events : [];
   const joined = events.find(e => e?.type === 'join' && e.source?.type === 'group' && typeof e.source.groupId === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(e.source.groupId));
   const linkRequests = events.filter(e => e?.type === 'message' && e.message?.type === 'text' && typeof e.replyToken === 'string' && LINE_LINK_TEXT.test(String(e.message.text || '').normalize('NFKC')));
   if (!joined && !linkRequests.length) return new Response('OK');
   await ensureSchema(env);
-  // The first group the bot joins becomes the fixed destination.
-  if (joined) await env.DB.prepare("INSERT OR IGNORE INTO settings(key, value) VALUES('line_group_id', ?)").bind(joined.source.groupId).run();
-  for (const e of linkRequests.slice(0, 10)) await linkLineAccount(env, e);
+  // The first group each bot joins becomes its fixed destination.
+  if (joined) await env.DB.prepare('INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)').bind('line_group_id' + channel.sfx, joined.source.groupId).run();
+  for (const e of linkRequests.slice(0, 10)) await linkLineAccount(env, e, Date.now(), channel.sfx);
   return new Response('OK');
 }
 
@@ -744,29 +815,30 @@ async function lineWebhook(request, env) {
 // A member opens "LINE連携" in the app, gets a 6-digit code, and posts "連携 123456" in the LINE group.
 const LINE_LINK_TEXT = /^\s*(?:チケマネ\s*)?連携\s*(\d{6})\s*$/;
 const LINE_CODE_MINUTES = 30;
-async function lineReply(env, replyToken, text) {
-  const token = String(env.LINE_CHANNEL_ACCESS_TOKEN || '').trim();
+async function lineReply(env, replyToken, text, sfx = '') {
+  const token = String(env['LINE_CHANNEL_ACCESS_TOKEN' + sfx] || '').trim();
   if (!token) return;
   try {
     await fetch('https://api.line.me/v2/bot/message/reply', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
       body: JSON.stringify({ replyToken, messages: [{ type: 'text', text }] }) });
   } catch { /* the reply is a courtesy; the link itself is already saved */ }
 }
-async function linkLineAccount(env, event, now = Date.now()) {
+async function linkLineAccount(env, event, now = Date.now(), sfx = '') {
   const db = env.DB, source = event.source || {}, userId = String(source.userId || '');
-  const groupId = String(env.LINE_GROUP_ID || (await getSettings(db, ['line_group_id'])).line_group_id || '').trim();
+  const reply = text => lineReply(env, event.replyToken, text, sfx);
+  const groupId = String(env['LINE_GROUP_ID' + sfx] || (await getSettings(db, ['line_group_id' + sfx]))['line_group_id' + sfx] || '').trim();
   // Only the notification group (or a 1:1 chat with the bot) can link; other groups are ignored silently.
   if (source.type === 'group' ? !groupId || source.groupId !== groupId : source.type !== 'user') return;
-  if (!/^U[0-9a-f]{32}$/.test(userId)) return lineReply(env, event.replyToken, 'LINEのアカウント情報を受け取れませんでした。スマホのLINEアプリから送ってください。');
+  if (!/^U[0-9a-f]{32}$/.test(userId)) return reply('LINEのアカウント情報を受け取れませんでした。スマホのLINEアプリから送ってください。');
   const fail = await first(db, 'SELECT count, window_start FROM line_link_failures WHERE user_id = ?', userId);
   const recent = fail && now - fail.window_start < 3600000 ? fail.count : 0;
-  if (recent >= 5) return lineReply(env, event.replyToken, '連携コードの入力に何度も失敗したため、1時間ほど待ってからもう一度お試しください。');
+  if (recent >= 5) return reply('連携コードの入力に何度も失敗したため、1時間ほど待ってからもう一度お試しください。');
   const code = LINE_LINK_TEXT.exec(String(event.message.text).normalize('NFKC'))[1];
   const row = await first(db, 'SELECT c.member_id, c.expires_at, m.name, m.active FROM line_link_codes c JOIN members m ON m.id = c.member_id WHERE c.code = ?', code);
   if (!row || row.expires_at < now || row.active !== 1) {
     await db.prepare('INSERT INTO line_link_failures(user_id, count, window_start) VALUES(?, 1, ?) ON CONFLICT(user_id) DO UPDATE SET count = ?, window_start = ?')
       .bind(userId, now, recent + 1, recent ? fail.window_start : now).run();
-    return lineReply(env, event.replyToken, '連携コードが正しくないか、期限切れです。チケマネの「LINE連携」で表示されているコードを確認してください。');
+    return reply('連携コードが正しくないか、期限切れです。チケマネの「LINE連携」で表示されているコードを確認してください。');
   }
   await db.batch([
     db.prepare('DELETE FROM line_links WHERE member_id = ? OR user_id = ?').bind(row.member_id, userId),
@@ -774,7 +846,7 @@ async function linkLineAccount(env, event, now = Date.now()) {
     db.prepare('DELETE FROM line_link_codes WHERE member_id = ?').bind(row.member_id),
     db.prepare('DELETE FROM line_link_failures WHERE user_id = ?').bind(userId),
   ]);
-  return lineReply(env, event.replyToken, row.name + 'さんのLINEを連携しました ✓\n夜の通知で、推しグループが出演するイベントの申込状況が未確認の場合にメンションします。');
+  return reply(row.name + 'さんのLINEを連携しました ✓\n夜の通知で、推しグループが出演するイベントの申込状況が未確認の場合にメンションします。');
 }
 async function getLineLink({ db, env, me }, memberId, unlink) {
   sameMember(me, memberId);

@@ -416,6 +416,16 @@ dialog::backdrop{background:rgba(18,35,63,.45)}
 .line-code code{flex:1;font:700 22px/1.2 ui-monospace,Menlo,monospace;letter-spacing:.06em;color:var(--ink);user-select:all;-webkit-user-select:all}
 .line-code button{flex:none;min-width:96px}
 .line-link>button{width:100%;margin-top:4px}
+.line-split{margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}
+.line-split h3{margin:0 0 8px;font-size:var(--fs-base,16px)}
+.line-split-toggle{display:flex;align-items:center;gap:10px;font-weight:700;min-height:44px}
+.line-split input[type=checkbox]{width:20px;height:20px;min-height:0;margin:0;padding:0;accent-color:var(--blue)}
+.line-ch{margin:10px 0 0;padding:4px 10px 8px;border:1px solid var(--line);border-radius:var(--r-sm);display:block}
+.line-ch legend{padding:0 4px;font-size:var(--fs-sm);font-weight:700}
+.line-ch label{display:inline-flex;align-items:center;gap:8px;min-height:36px;margin:2px 14px 0 0;font-size:var(--fs-sm);white-space:nowrap}
+.line-ch-state{margin-left:6px;padding:1px 6px;border-radius:6px;font-size:var(--fs-xs);font-weight:700}
+.line-ch-state.ok{background:var(--green-tint,#e5f3eb);color:var(--green-ink,#1c7445)}
+.line-ch-state.warn{background:var(--sun-tint);color:var(--sun-ink)}
 .browser-choice{margin:12px 0;padding:0;border:0;display:grid}
 .browser-choice label{display:flex;align-items:center;gap:12px;min-height:48px;padding:0 4px;border-bottom:1px solid var(--line);font-size:var(--fs-base,16px)}
 .browser-choice label:last-child{border-bottom:0}
