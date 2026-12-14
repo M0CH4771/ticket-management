@@ -278,7 +278,7 @@ main{max-width:1120px;margin:0 auto;padding:16px var(--page-x) max(32px,env(safe
 .attendance-personal,.attendance-surplus,.attendance-gone{grid-column:1 / -1;color:var(--ink-2);font-variant-numeric:tabular-nums}
 .attendance-surplus{color:var(--green-ink)}
 .attendance-numbers{margin-left:8px;color:var(--ink);overflow-wrap:anywhere}
-.attendance-actions{padding:4px 0 8px}
+.attendance-actions{display:flex;flex-wrap:wrap;gap:8px;padding:4px 0 8px}
 .copy-surplus{min-height:36px;padding:4px 12px;font-size:var(--fs-sm)}
 
 .ev-more{position:relative}

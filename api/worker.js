@@ -217,12 +217,12 @@ async function snapshot(db, me) {
     all(db, 'SELECT * FROM events ORDER BY date, title'),
     all(db, 'SELECT * FROM attendance'),
     all(db, 'SELECT * FROM tickets'),
-    all(db, 'SELECT id, name FROM members WHERE active = 1 ORDER BY created_at, name'),
+    all(db, 'SELECT m.id, m.name, g.groups FROM members m LEFT JOIN member_groups g ON g.member_id = m.id WHERE m.active = 1 ORDER BY m.created_at, m.name'),
   ]);
   const liveRows = lives.map(liveOut);
   return {
     me: { id: me.id, name: me.name, isAdmin: me.role === 'admin' },
-    members: members.map(m => ({ id: m.id, name: m.name })),
+    members: members.map(m => ({ id: m.id, name: m.name, groups: readGroups(m.groups) })),
     lives: liveRows,
     groups: [...new Set(liveRows.flatMap(l => l.groups))].sort((a, b) => a.localeCompare(b, 'ja')),
     attendance: attendance.map(attendanceOut),

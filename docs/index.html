@@ -15,7 +15,7 @@
 <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.13.2/firebase-app.js">
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.13.2/firebase-auth.js">
-<link rel="stylesheet" href="./styles.css?v=20261214"></head><body><div id="startup-screen" class="startup-screen" role="status" aria-label="読み込み中">
+<link rel="stylesheet" href="./styles.css?v=20261214b"></head><body><div id="startup-screen" class="startup-screen" role="status" aria-label="読み込み中">
   <div class="startup-content"><div class="startup-mark"><svg viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" fill="#12233f"/><defs><mask id="startup-hole"><rect x="-400" y="-400" width="800" height="800" fill="#fff"/><polygon points="-49.5,-54.0 -35.4,-15.4 5.7,-13.9 -26.7,11.4 -15.4,50.9 -49.5,28.0 -83.6,50.9 -72.3,11.4 -104.7,-13.9 -63.6,-15.4" fill="#000"/></mask></defs><g transform="translate(244 262) scale(1.04) rotate(-12)"><path class="ticket" d="M-145.0,-95.0 H61.0 A22,22 0 0 1 83.0,-73.0 V73.0 A22,22 0 0 1 61.0,95.0 H-145.0 A22,22 0 0 1 -167.0,73.0 V26.0 A26,26 0 0 0 -167.0,-26.0 V-73.0 A22,22 0 0 1 -145.0,-95.0 Z" fill="#ffffff" mask="url(#startup-hole)"/><circle cx="83.0" cy="-77.0" r="6.5" fill="#12233f"/><circle cx="83.0" cy="-51.3" r="6.5" fill="#12233f"/><circle cx="83.0" cy="-25.7" r="6.5" fill="#12233f"/><circle cx="83.0" cy="0.0" r="6.5" fill="#12233f"/><circle cx="83.0" cy="25.7" r="6.5" fill="#12233f"/><circle cx="83.0" cy="51.3" r="6.5" fill="#12233f"/><circle cx="83.0" cy="77.0" r="6.5" fill="#12233f"/><g class="stub-tear"><g class="stub" transform="translate(99.0 8) rotate(11 0 95.0)"><path d="M22,-95.0 H74 A22,22 0 0 1 96,-73.0 V-26.0 A26,26 0 0 0 96,26.0 V73.0 A22,22 0 0 1 74,95.0 H22 A22,22 0 0 1 0,73.0 V-73.0 A22,22 0 0 1 22,-95.0 Z" fill="#ff5b45"/></g></g></g></svg></div><strong class="startup-title">Ticket Management</strong></div>
 </div>
 <script id="startup-once">try{var d=new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Tokyo'});if(localStorage.getItem('ticket-startup-day')===d)document.getElementById('startup-screen').remove();else localStorage.setItem('ticket-startup-day',d)}catch(e){}</script>
@@ -282,7 +282,7 @@ function attendanceDropdown(l){
     const values=map.get(id)||[];
     return values.length?`<span class="attendance-numbers" aria-label="${label}の整理番号">${[...values].sort((a,b)=>a.localeCompare(b,'ja',{numeric:true})).map(n=>esc(n||'番号未入力')).join('、')}</span>`:'';
   };
-  return `<details class="tile-attendance"><summary>みんなの予定 <span>${attending}人参戦</span></summary><ul>${data.members.map(m=>`<li><span class="attendance-name">${esc(m.name)}</span><strong class="attendance-status">${esc(entries.get(m.id)||'未回答')}</strong><span class="attendance-personal">自分用${(personal.get(m.id)||[]).length}枚${numbers(personal,m.id,'自分用')}</span><span class="attendance-surplus">余り${(surplus.get(m.id)||[]).length}枚${numbers(surplus,m.id,'余り')}</span>${(gone.get(m.id)||[]).length?`<span class="attendance-gone">捌けた${gone.get(m.id).length}枚${numbers(gone,m.id,'捌けた')}</span>`:''}</li>`).join('')||'<li>メンバー未登録</li>'}</ul><div class="attendance-actions"><button type="button" class="copy-surplus" data-copy-surplus="${esc(l.id)}">余り情報をコピー</button></div></details>`;
+  return `<details class="tile-attendance"><summary>みんなの予定 <span>${attending}人参戦</span></summary><ul>${data.members.map(m=>`<li><span class="attendance-name">${esc(m.name)}</span><strong class="attendance-status">${esc(entries.get(m.id)||'未回答')}</strong><span class="attendance-personal">自分用${(personal.get(m.id)||[]).length}枚${numbers(personal,m.id,'自分用')}</span><span class="attendance-surplus">余り${(surplus.get(m.id)||[]).length}枚${numbers(surplus,m.id,'余り')}</span>${(gone.get(m.id)||[]).length?`<span class="attendance-gone">捌けた${gone.get(m.id).length}枚${numbers(gone,m.id,'捌けた')}</span>`:''}</li>`).join('')||'<li>メンバー未登録</li>'}</ul><div class="attendance-actions"><button type="button" class="copy-surplus" data-copy-numbers="${esc(l.id)}">引いた番号をコピー</button><button type="button" class="copy-surplus" data-copy-surplus="${esc(l.id)}">余り情報をコピー</button></div></details>`;
 }
 function japanDay(now=new Date()){return now.toLocaleDateString('sv-SE',{timeZone:'Asia/Tokyo'})}
 function nextDay(day){return new Date(Date.parse(day+'T00:00:00Z')+86400000).toISOString().slice(0,10)}
@@ -318,6 +318,29 @@ function surplusText(l){
   const members=new Map(data.members.map(m=>[m.id,m.name])),grouped=new Map();
   for(const t of tickets){if(!grouped.has(t.memberId))grouped.set(t.memberId,[]);grouped.get(t.memberId).push(String(t.number||'番号未入力'))}
   return [eventDateLabel(l.date)+' '+l.title+'／'+(l.venue||'会場未登録'),...Array.from(grouped,([id,numbers])=>(members.get(id)||'退会メンバー')+'：'+numbers.sort((a,b)=>a.localeCompare(b,'ja',{numeric:true})).join('、')),'余り合計：'+tickets.length+'枚'].join('\n');
+}
+// Every number drawn for an event (any status), grouped by 出演グループ for reporting:
+// a one-group event puts everything under that group; otherwise each number goes to the group
+// its member supports (推しグループ). Members with none or several matching groups go last.
+function drawnNumbersText(l){
+  const eventGroups=l.groups||[],byMember=new Map((data.members||[]).map(m=>[m.id,m.groups||[]])),blocks=new Map(eventGroups.map(g=>[g,[]])),other=[];
+  for(const t of data.tickets||[]){
+    const number=String(t.number||'').trim();
+    if(t.liveId!==l.id||!number)continue;
+    const mine=byMember.get(t.memberId)||[],matches=eventGroups.length===1?eventGroups:eventGroups.length?mine.filter(g=>eventGroups.includes(g)):mine;
+    if(matches.length===1){if(!blocks.has(matches[0]))blocks.set(matches[0],[]);blocks.get(matches[0]).push(number)}else other.push(number);
+  }
+  const sort=list=>[...list].sort((a,b)=>a.localeCompare(b,'ja',{numeric:true})).join(',');
+  const parts=[...blocks].filter(([,list])=>list.length).map(([g,list])=>g+'\n'+sort(list));
+  if(other.length)parts.push('推しグループ未設定\n'+sort(other));
+  return parts.join('\n\n');
+}
+async function copyDrawnNumbers(l){
+  const text=drawnNumbersText(l);
+  if(!text){notice('このイベントに登録された番号はまだありません');return}
+  try{await navigator.clipboard.writeText(text);notice('引いた番号をコピーしました')}catch(e){
+    managerLiveId='';managerMode='';modal('引いた番号をコピー',`<p class="muted">下の文章を選択してコピーしてください。</p><textarea id="share-text" readonly rows="8">${esc(text)}</textarea>`,()=>{});$('submit-save').hidden=true;$('share-text').focus();$('share-text').select();
+  }
 }
 async function copySurplus(l){
   const text=surplusText(l);
@@ -610,6 +633,7 @@ function bindEventCards(){
   const host=$('lives');if(!host)return;
   host.onclick=e=>{
     const copy=e.target.closest('[data-copy-surplus]');if(copy){copySurplus(data.lives.find(l=>l.id===copy.dataset.copySurplus));return}
+    const copyNumbers=e.target.closest('[data-copy-numbers]');if(copyNumbers){copyDrawnNumbers(data.lives.find(l=>l.id===copyNumbers.dataset.copyNumbers));return}
     const openMemo=e.target.closest('[data-open-memo]');if(openMemo){openMemo.closest('details').open=false;const panel=host.querySelector(`[data-memo-panel="${CSS.escape(openMemo.dataset.openMemo)}"]`);if(panel){panel.hidden=false;panel.querySelector('textarea').focus()}return}
     const cancelMemo=e.target.closest('[data-cancel-memo]');if(cancelMemo){const panel=cancelMemo.closest('[data-memo-panel]'),live=data.lives.find(l=>l.id===cancelMemo.dataset.cancelMemo);panel.querySelector('textarea').value=live?.memo||'';panel.hidden=true;return}
   };

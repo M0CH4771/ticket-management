@@ -151,6 +151,7 @@ live = edited;
   assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
   assert.match(results.find(r => r.status === 'rejected').reason.message, /他の更新/);
   live = (await call('alice@example.com', 'getData', A)).lives.find(l => l.id === live.id);
+  { const snap = await call('alice@example.com', 'getData', A); assert.ok(snap.members.every(m => Array.isArray(m.groups)), 'members carry their 推しグループ for the number report'); }
   assert.equal(live.version, '3');
 }
 await call('alice@example.com', 'saveData', A, 'attendance', { liveId: live.id, status: '参戦' });
