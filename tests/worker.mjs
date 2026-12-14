@@ -270,6 +270,8 @@ async function lineHook(body, secret = 'line-secret') {
   assert.equal((await lineHook(join('Cgroup1'))).status, 200);
   assert.equal((await lineHook(join('Cgroup2'))).status, 200);
   assert.equal(env.DB.raw.prepare("SELECT value FROM settings WHERE key = 'line_group_id'").get().value, 'Cgroup1');
+  assert.equal(env.DB.raw.prepare("SELECT value FROM settings WHERE key = 'line_group_pending'").get().value, 'Cgroup2', 'a later group only waits as a candidate');
+  env.DB.raw.prepare("DELETE FROM settings WHERE key = 'line_group_pending'").run();
 
   const due = (await call('alice@example.com', 'saveData', A, 'live', { title: '本日締切の公演', date: later, lotteryDeadline: today, requiredThrows: '2', purchaseUrl: 'https://example.com/due', groups: ['グループA'] }, fast)).changes.Lives.upsert[0];
   await call('alice@example.com', 'saveData', A, 'attendance', { liveId: due.id, status: '参戦' });
@@ -412,9 +414,44 @@ async function lineHook(body, secret = 'line-secret') {
   resetLineState(); outbound.length = 0;
   await __test.sendDeadlineNotifications(env, new Date(today + 'T12:10:00+09:00'));
   assert.deepEqual(pushesBy().map(x => x.to), ['Cgroup1']);
+  // Moving a bot to another LINE group: an invite only makes it a candidate; an admin switches.
+  const groupId = (sfx = '') => env.DB.raw.prepare('SELECT value FROM settings WHERE key = ?').get('line_group_id' + sfx)?.value;
+  await lineHook(join('Cnew1'));
+  assert.equal(groupId(), 'Cgroup1');
+  admin = await call('admin@example.com', 'getAdminSettings');
+  assert.deepEqual(admin.channels.map(c => c.pendingGroup), [true, false]);
+  resetLineState(); outbound.length = 0;
+  await __test.sendDeadlineNotifications(env, new Date(today + 'T12:10:00+09:00'));
+  assert.deepEqual(pushesBy().map(x => x.to), ['Cgroup1'], 'still the old group until switched');
+  const codeN = (await call('bob@example.com', 'unlinkLine', B)).code;
+  outbound.length = 0;
+  await lineHook({ events: [{ type: 'message', replyToken: 'rn', source: { type: 'group', groupId: 'Cnew1', userId: 'U' + 'e'.repeat(32) }, message: { type: 'text', text: '連携 ' + codeN } }] });
+  assert.equal(outbound.length, 0, 'the candidate group cannot link yet');
+  await rejects(call('bob@example.com', 'switchLineGroup', 1), /管理者/);
+  await rejects(call('admin@example.com', 'switchLineGroup', 2), /切り替え先/);
+  await rejects(call('admin@example.com', 'switchLineGroup', 9), /無効/);
+  admin = await call('admin@example.com', 'switchLineGroup', 1);
+  assert.equal(groupId(), 'Cnew1'); assert.deepEqual(admin.channels.map(c => c.pendingGroup), [false, false]);
+  assert.equal(env.DB.raw.prepare("SELECT value FROM settings WHERE key = 'line_group_pending'").get(), undefined);
+  await rejects(call('admin@example.com', 'switchLineGroup', 1), /切り替え先/);
+  resetLineState(); outbound.length = 0;
+  await __test.sendDeadlineNotifications(env, new Date(today + 'T12:10:00+09:00'));
+  assert.deepEqual(pushesBy().map(x => [x.to, x.auth]), [['Cnew1', 'Bearer line-token']]);
+  // Removing the bot from its group frees the slot: the next invite becomes the destination directly.
+  await lineHook({ events: [{ type: 'leave', source: { type: 'group', groupId: 'Cother' } }] });
+  assert.equal(groupId(), 'Cnew1', 'leaving another group changes nothing');
+  await lineHook({ events: [{ type: 'leave', source: { type: 'group', groupId: 'Cnew1' } }] });
+  assert.equal(groupId(), undefined);
+  await lineHook(join('Cgroup1'));
+  assert.equal(groupId(), 'Cgroup1');
+  // Group 2 switches on its own, with its own bot.
+  await lineHook(join('Cpsycho2'), 'line-secret-2');
+  assert.equal(groupId('_2'), 'Cpsycho');
+  await call('admin@example.com', 'switchLineGroup', 2);
+  assert.equal(groupId('_2'), 'Cpsycho2'); assert.equal(groupId(), 'Cgroup1');
   delete env.LINE_CHANNEL_ACCESS_TOKEN_2; delete env.LINE_CHANNEL_SECRET_2;
   env.DB.raw.prepare("DELETE FROM events WHERE title IN ('Aだけ公演', 'Bだけ公演', 'AB対バン', 'Zだけ公演')").run();
-  console.log('PASS: second LINE official account: same webhook URL, own group, own replies; silent until split is on; split routes by 出演グループ (対バン both, unregistered both + note); back to one group');
+  console.log('PASS: second LINE official account: same webhook URL, own group, own replies; silent until split is on; split routes by 出演グループ (対バン both, unregistered both + note); back to one group; moving a bot to a new LINE group waits for an admin switch; leave frees the slot');
 
   // Web push: per-device groups, one send per day, unregistered tokens disabled.
   const device = { id: crypto.randomUUID(), secret: 'a'.repeat(64), token: 'fcm:token-1' };

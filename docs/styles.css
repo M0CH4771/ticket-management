@@ -426,6 +426,9 @@ dialog::backdrop{background:rgba(18,35,63,.45)}
 .line-ch-state{margin-left:6px;padding:1px 6px;border-radius:6px;font-size:var(--fs-xs);font-weight:700}
 .line-ch-state.ok{background:var(--green-tint,#e5f3eb);color:var(--green-ink,#1c7445)}
 .line-ch-state.warn{background:var(--sun-tint);color:var(--sun-ink)}
+.line-switch{margin-top:16px;padding:10px 12px;border-radius:var(--r-sm);background:var(--sun-tint);color:var(--sun-ink)}
+.line-switch p{margin:0 0 8px;font-size:var(--fs-sm);line-height:1.6}
+.line-switch button{min-height:44px}
 .browser-choice{margin:12px 0;padding:0;border:0;display:grid}
 .browser-choice label{display:flex;align-items:center;gap:12px;min-height:48px;padding:0 4px;border-bottom:1px solid var(--line);font-size:var(--fs-base,16px)}
 .browser-choice label:last-child{border-bottom:0}

@@ -15,7 +15,7 @@
 <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.13.2/firebase-app.js">
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.13.2/firebase-auth.js">
-<link rel="stylesheet" href="./styles.css?v=20261212"></head><body><div id="startup-screen" class="startup-screen" role="status" aria-label="読み込み中">
+<link rel="stylesheet" href="./styles.css?v=20261214"></head><body><div id="startup-screen" class="startup-screen" role="status" aria-label="読み込み中">
   <div class="startup-content"><div class="startup-mark"><svg viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" fill="#12233f"/><defs><mask id="startup-hole"><rect x="-400" y="-400" width="800" height="800" fill="#fff"/><polygon points="-49.5,-54.0 -35.4,-15.4 5.7,-13.9 -26.7,11.4 -15.4,50.9 -49.5,28.0 -83.6,50.9 -72.3,11.4 -104.7,-13.9 -63.6,-15.4" fill="#000"/></mask></defs><g transform="translate(244 262) scale(1.04) rotate(-12)"><path class="ticket" d="M-145.0,-95.0 H61.0 A22,22 0 0 1 83.0,-73.0 V73.0 A22,22 0 0 1 61.0,95.0 H-145.0 A22,22 0 0 1 -167.0,73.0 V26.0 A26,26 0 0 0 -167.0,-26.0 V-73.0 A22,22 0 0 1 -145.0,-95.0 Z" fill="#ffffff" mask="url(#startup-hole)"/><circle cx="83.0" cy="-77.0" r="6.5" fill="#12233f"/><circle cx="83.0" cy="-51.3" r="6.5" fill="#12233f"/><circle cx="83.0" cy="-25.7" r="6.5" fill="#12233f"/><circle cx="83.0" cy="0.0" r="6.5" fill="#12233f"/><circle cx="83.0" cy="25.7" r="6.5" fill="#12233f"/><circle cx="83.0" cy="51.3" r="6.5" fill="#12233f"/><circle cx="83.0" cy="77.0" r="6.5" fill="#12233f"/><g class="stub-tear"><g class="stub" transform="translate(99.0 8) rotate(11 0 95.0)"><path d="M22,-95.0 H74 A22,22 0 0 1 96,-73.0 V-26.0 A26,26 0 0 0 96,26.0 V73.0 A22,22 0 0 1 74,95.0 H22 A22,22 0 0 1 0,73.0 V-73.0 A22,22 0 0 1 22,-95.0 Z" fill="#ff5b45"/></g></g></g></svg></div><strong class="startup-title">Ticket Management</strong></div>
 </div>
 <script id="startup-once">try{var d=new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Tokyo'});if(localStorage.getItem('ticket-startup-day')===d)document.getElementById('startup-screen').remove();else localStorage.setItem('ticket-startup-day',d)}catch(e){}</script>
@@ -511,6 +511,11 @@ function memberForm(m={}){
   $('cancel').textContent='← メンバー一覧';$('cancel').onclick=()=>{if(modalDirty&&!confirm('入力中の内容を破棄して戻りますか？'))return;memberAdmin()};
   if(m.isMe){$('f-role').disabled=true;const box=document.querySelector('[name=active]');if(box)box.disabled=true}
 }
+// A bot was invited to another LINE group: nothing moves until an admin presses the button.
+function lineSwitchSection(settings){
+  const channels=settings.channels||[],waiting=channels.filter(c=>c.pendingGroup);
+  return waiting.map(c=>`<div class="line-switch" role="status"><p><b>${channels.length>1?`LINEグループ${c.n}の`:''}ボットが新しいLINEグループに招待されました。</b><br>切り替えるまでは、今までのLINEグループに送ります。</p><button type="button" data-line-switch="${c.n}">新しいLINEグループに切り替える</button></div>`).join('');
+}
 // Several LINE groups (one official account each): which 出演グループ goes to which LINE group.
 function lineSplitSection(settings){
   const channels=settings.channels||[];
@@ -529,7 +534,7 @@ async function lineSettingsForm(){
   try{
     const settings=await rpc('getAdminSettings');
     const modeOptions=value=>'<option value="all" '+(value==='all'?'selected':'')+'>本日締切のイベント一覧</option><option value="unconfirmed" '+(value==='unconfirmed'?'selected':'')+'>申込状況が未確認の人</option>';
-    modal('LINE配信設定',`<p class="muted">設定した時刻の前後に、既存の5分おきトリガーで配信します。</p><label for="dayTime">昼の配信時刻</label><input id="dayTime" name="dayTime" type="time" step="300" value="${esc(settings.dayTime)}" required><label for="dayMode">昼の通知内容</label><select id="dayMode" name="dayMode">${modeOptions(settings.dayMode)}</select><label for="nightTime">夜の配信時刻</label><input id="nightTime" name="nightTime" type="time" step="300" value="${esc(settings.nightTime)}" required><label for="nightMode">夜の通知内容</label><select id="nightMode" name="nightMode">${modeOptions(settings.nightMode)}</select><p class="muted">「申込状況が未確認の人」は、申込済み・申込不要を選んでいないメンバーをイベントごとに表示します。</p>${lineSplitSection(settings)}`,async values=>{
+    modal('LINE配信設定',`<p class="muted">設定した時刻の前後に、既存の5分おきトリガーで配信します。</p><label for="dayTime">昼の配信時刻</label><input id="dayTime" name="dayTime" type="time" step="300" value="${esc(settings.dayTime)}" required><label for="dayMode">昼の通知内容</label><select id="dayMode" name="dayMode">${modeOptions(settings.dayMode)}</select><label for="nightTime">夜の配信時刻</label><input id="nightTime" name="nightTime" type="time" step="300" value="${esc(settings.nightTime)}" required><label for="nightMode">夜の通知内容</label><select id="nightMode" name="nightMode">${modeOptions(settings.nightMode)}</select><p class="muted">「申込状況が未確認の人」は、申込済み・申込不要を選んでいないメンバーをイベントごとに表示します。</p>${lineSwitchSection(settings)}${lineSplitSection(settings)}`,async values=>{
       if(busy)return;busy=true;$('submit-save').disabled=true;
       if((settings.channels||[]).length>1){
         values.split=!!$('line-split')?.checked;
@@ -538,6 +543,12 @@ async function lineSettingsForm(){
       try{await rpc('saveAdminSettings',values);modalDirty=false;$('modal').close();notice('LINE配信設定を保存しました')}
       catch(e){const message=$('form-message');if(message)message.textContent=e.message}
       finally{busy=false;if($('submit-save'))$('submit-save').disabled=false}
+    });
+    document.querySelectorAll('[data-line-switch]').forEach(b=>b.onclick=async()=>{
+      if(!confirm('LINE通知の送り先を新しいLINEグループに切り替えますか？\n次の通知から新しいグループに届きます。'))return;
+      b.disabled=true;
+      try{await rpc('switchLineGroup',Number(b.dataset.lineSwitch));modalDirty=false;notice('通知先のLINEグループを切り替えました');lineSettingsForm()}
+      catch(e){b.disabled=false;const message=$('form-message');if(message)message.textContent=e.message}
     });
   }catch(e){notice(e.message)}
 }

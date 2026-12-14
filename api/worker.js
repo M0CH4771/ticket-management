@@ -405,7 +405,8 @@ async function getAdminSettings({ db, me, env }) {
   const events = await all(db, 'SELECT groups FROM events WHERE archived = 0');
   const channels = await lineChannels(env, db);
   return { ...await adminSettings(db), split: channels.split,
-    channels: channels.map(c => ({ n: c.n, ready: !!(c.token && c.secret), groupLinked: !!c.groupId, groups: c.groups })),
+    channels: channels.map(c => ({ n: c.n, ready: !!(c.token && c.secret), groupLinked: !!c.groupId, groups: c.groups,
+      pendingGroup: !!(c.pending && c.pending !== c.groupId && !c.fixed) })),
     allGroups: [...new Set(events.flatMap(e => readGroups(e.groups)))].sort((a, b) => a.localeCompare(b, 'ja')) };
 }
 async function saveAdminSettings({ db, me, env }, settings) {
@@ -438,6 +439,16 @@ async function saveAdminSettings({ db, me, env }, settings) {
     }
   }
   await db.batch(Object.entries(values).map(([k, v]) => putSetting(db, k, v)));
+  return getAdminSettings({ db, me, env });
+}
+// The bot was invited to another LINE group: an admin moves the notifications there.
+async function switchLineGroup({ db, me, env }, n) {
+  requireAdmin(me, '管理者のみ設定を変更できます');
+  const channel = (await lineChannels(env, db)).find(c => c.n === Number(n));
+  if (!channel) throw new AppError('LINEの送り先が無効です');
+  if (channel.fixed) throw new AppError('このLINEグループはCloudflareの環境変数で固定されているため、ここでは切り替えられません');
+  if (!channel.pending || channel.pending === channel.groupId) throw new AppError('切り替え先のLINEグループがありません。先にボットを新しいLINEグループに招待してください');
+  await db.batch([putSetting(db, 'line_group_id' + channel.sfx, channel.pending), db.prepare('DELETE FROM settings WHERE key = ?').bind('line_group_pending' + channel.sfx)]);
   return getAdminSettings({ db, me, env });
 }
 
@@ -667,13 +678,14 @@ const lineSuffix = n => n === 1 ? '' : '_' + n;
 async function lineChannels(env, db) {
   const keys = [];
   keys.push('line_split');
-  for (let n = 1; n <= LINE_CHANNEL_MAX; n++) keys.push('line_group_id' + lineSuffix(n), 'line_state' + lineSuffix(n), 'line_groups_' + n);
+  for (let n = 1; n <= LINE_CHANNEL_MAX; n++) keys.push('line_group_id' + lineSuffix(n), 'line_group_pending' + lineSuffix(n), 'line_state' + lineSuffix(n), 'line_groups_' + n);
   const s = await getSettings(db, keys), out = [];
   out.split = s.line_split === '1';
   for (let n = 1; n <= LINE_CHANNEL_MAX; n++) {
     const sfx = lineSuffix(n), token = String(env['LINE_CHANNEL_ACCESS_TOKEN' + sfx] || '').trim(), secret = String(env['LINE_CHANNEL_SECRET' + sfx] || '').trim();
     if (n > 1 && !token && !secret) continue;
-    out.push({ n, sfx, token, secret, groupId: String(env['LINE_GROUP_ID' + sfx] || s['line_group_id' + sfx] || '').trim(),
+    const fixed = String(env['LINE_GROUP_ID' + sfx] || '').trim();
+    out.push({ n, sfx, token, secret, fixed: !!fixed, groupId: fixed || String(s['line_group_id' + sfx] || '').trim(), pending: String(s['line_group_pending' + sfx] || '').trim(),
       groups: readGroups(s['line_groups_' + n]), stateKey: 'line_state' + sfx, state: s['line_state' + sfx] || '{}' });
   }
   return out;
@@ -803,10 +815,22 @@ async function lineWebhook(request, env) {
   const events = Array.isArray(payload.events) ? payload.events : [];
   const joined = events.find(e => e?.type === 'join' && e.source?.type === 'group' && typeof e.source.groupId === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(e.source.groupId));
   const linkRequests = events.filter(e => e?.type === 'message' && e.message?.type === 'text' && typeof e.replyToken === 'string' && LINE_LINK_TEXT.test(String(e.message.text || '').normalize('NFKC')));
-  if (!joined && !linkRequests.length) return new Response('OK');
+  const left = events.filter(e => e?.type === 'leave' && e.source?.type === 'group' && typeof e.source.groupId === 'string').map(e => e.source.groupId);
+  if (!joined && !linkRequests.length && !left.length) return new Response('OK');
   await ensureSchema(env);
-  // The first group each bot joins becomes its fixed destination.
-  if (joined) await env.DB.prepare('INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)').bind('line_group_id' + channel.sfx, joined.source.groupId).run();
+  const idKey = 'line_group_id' + channel.sfx, pendingKey = 'line_group_pending' + channel.sfx;
+  // Removed from a group: forget it, so the next group the bot joins can take its place.
+  if (left.length) {
+    const s = await getSettings(env.DB, [idKey, pendingKey]);
+    for (const key of [idKey, pendingKey]) if (s[key] && left.includes(s[key])) await env.DB.prepare('DELETE FROM settings WHERE key = ?').bind(key).run();
+  }
+  // The first group a bot joins becomes its destination. A later group only waits as a candidate
+  // until an admin switches to it in LINE配信設定, so an invite alone never moves the notifications.
+  if (joined) {
+    const current = (await getSettings(env.DB, [idKey]))[idKey];
+    if (!current) await env.DB.prepare('INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)').bind(idKey, joined.source.groupId).run();
+    else if (current !== joined.source.groupId) await putSetting(env.DB, pendingKey, joined.source.groupId).run();
+  }
   for (const e of linkRequests.slice(0, 10)) await linkLineAccount(env, e, Date.now(), channel.sfx);
   return new Response('OK');
 }
@@ -927,7 +951,7 @@ async function widgetData(request, env, now = new Date()) {
 const METHODS = {
   getMembers: async ({ me }) => [{ id: me.id, name: me.name }],
   getData: async ({ db, me }, memberId) => { sameMember(me, memberId); await archivePastEvents(db); return snapshot(db, me); },
-  saveData, getAdminSettings, saveAdminSettings, getPushSettings, savePushSubscription, removePushSubscription, testPushSubscription,
+  saveData, getAdminSettings, saveAdminSettings, switchLineGroup, getPushSettings, savePushSubscription, removePushSubscription, testPushSubscription,
   listMembers, saveMember, registerMember, importData,
   getWidgetKey: (ctx, memberId) => getWidgetKey(ctx, memberId, false),
   getLineLink: (ctx, memberId) => getLineLink(ctx, memberId, false),
