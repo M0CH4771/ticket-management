@@ -630,15 +630,16 @@ const lineEventLines = (l, v2 = false, multi = false) => {
     ...(multi && !groups.length ? ['※出演グループが未登録のため、すべてのLINEグループに送っています。チケマネで出演グループを登録してください'] : []),
     'チケットURL：' + (l.purchase_url ? u(l.purchase_url) : '未登録'), '枠数：' + (l.required_throws !== '' ? t(l.required_throws) + '枚' : '未設定')];
 };
-const LINE_MENTION_MAX = 100;
+const LINE_MENTION_MAX = 20; // LINE textV2 allows at most 20 mentions.
 // mentions (Map memberId -> LINE userId) turns linked members' names into mentions and returns a textV2 message.
-async function lineBody(db, events, mode, mentions = null, multi = false) {
-  const v2 = !!mentions, substitution = {}; let mentioned = 0;
+async function lineBody(db, events, mode, mentions = null, multi = false, channelGroups = null) {
+  const v2 = !!mentions, substitution = {}, mentionedMembers = new Set(); let mentioned = 0;
   const nameOf = (m, live) => {
     const eventGroups = new Set(readGroups(live.groups).map(normalizedName));
     const matches = readGroups(m.groups).some(g => eventGroups.has(normalizedName(g)));
     const userId = v2 && matches ? mentions.get(m.id) : '';
-    if (!userId || mentioned >= LINE_MENTION_MAX) return v2 ? v2Safe(m.name) : m.name;
+    if (!userId || mentioned >= LINE_MENTION_MAX || mentionedMembers.has(m.id)) return v2 ? v2Safe(m.name) : m.name;
+    mentionedMembers.add(m.id);
     const key = 'm' + (++mentioned);
     substitution[key] = { type: 'mention', mentionee: { type: 'user', userId } };
     return '{' + key + '}';
@@ -649,10 +650,7 @@ async function lineBody(db, events, mode, mentions = null, multi = false) {
   if (mode === 'unconfirmed') {
     const members = await all(db, 'SELECT m.id, m.name, g.groups FROM members m LEFT JOIN member_groups g ON g.member_id = m.id WHERE m.active = 1 ORDER BY m.created_at, m.name');
     const statuses = await all(db, `SELECT * FROM attendance WHERE event_id IN (${events.map(() => '?').join(',')})`, ...events.map(e => e.id));
-    const pending = events.map(l => ({ live: l, names: members.filter(m => {
-      const record = statuses.find(a => a.event_id === l.id && a.member_id === m.id);
-      return !record || (record.status !== '不参加' && !['申込済み', '申込不要'].includes(record.applied));
-    }) })).filter(x => x.names.length);
+    const pending = pendingLineMembers(events, members, statuses, channelGroups);
     if (!pending.length) return done('【本日締切】\n申込状況の未確認はありません。');
     for (const item of pending) {
       const before = mentioned, keys = Object.keys(substitution).length;
@@ -701,6 +699,41 @@ function eventsForChannel(lives, channel, active) {
     return !groups.length || handles(channel, groups) || !active.some(c => c.groups.length && handles(c, groups));
   });
 }
+// In split mode a person's group must match BOTH the event and the destination.
+function pendingLineMembers(events, members, statuses, channelGroups = null) {
+  const allowed = channelGroups === null ? null : new Set(channelGroups.map(normalizedName));
+  return events.map(l => {
+    const eventGroups = new Set(readGroups(l.groups).map(normalizedName));
+    const names = members.filter(m => {
+      if (allowed !== null && !readGroups(m.groups).some(g => allowed.has(normalizedName(g)) && eventGroups.has(normalizedName(g)))) return false;
+      const record = statuses.find(a => a.event_id === l.id && a.member_id === m.id);
+      return !record || (record.status !== '不参加' && !['申込済み', '申込不要'].includes(record.applied));
+    });
+    return {live:l,names};
+  }).filter(x => x.names.length);
+}
+// LINE rejects the entire textV2 if any mentioned user is not in this group.
+// Verify only the already-linked, eligible IDs against the existing destination.
+// Do not read or store display names or profile content from LINE.
+async function verifiedLineMentions(db, events, channel, channelGroups) {
+  const members = await all(db, 'SELECT m.id, m.name, g.groups FROM members m LEFT JOIN member_groups g ON g.member_id = m.id WHERE m.active = 1 ORDER BY m.created_at, m.name');
+  const statuses = await all(db, `SELECT * FROM attendance WHERE event_id IN (${events.map(() => '?').join(',')})`, ...events.map(e => e.id));
+  const pending = pendingLineMembers(events, members, statuses, channelGroups);
+  const candidateIds = new Set(pending.flatMap(({live,names}) => {
+    const gs = new Set(readGroups(live.groups).map(normalizedName));
+    return names.filter(m => readGroups(m.groups).some(g => gs.has(normalizedName(g)))).map(m => m.id);
+  }));
+  const links = (await all(db, 'SELECT l.member_id, l.user_id FROM line_links l JOIN members m ON m.id = l.member_id WHERE m.active = 1')).filter(r => candidateIds.has(r.member_id) && /^U[0-9a-f]{32}$/.test(r.user_id));
+  const verified = new Map();
+  for (const linked of links) {
+    try {
+      const r = await fetch('https://api.line.me/v2/bot/group/' + encodeURIComponent(channel.groupId) + '/member/' + encodeURIComponent(linked.user_id), {headers:{authorization:'Bearer ' + channel.token}});
+      if (r.ok) verified.set(linked.member_id, linked.user_id);
+      if (r.body) await r.body.cancel();
+    } catch { /* Keep the name as plain text instead of risking all mentions. */ }
+  }
+  return {links:verified, eligible:candidateIds.size, linked:links.length, verified:verified.size};
+}
 async function sendDeadlineNotifications(env, now = new Date()) {
   const db = env.DB, today = japanToday(now), minute = japanTime(now);
   const lives = dueEvents(await all(db, 'SELECT * FROM events WHERE lottery_deadline = ? AND archived = 0', today), today);
@@ -725,12 +758,15 @@ async function sendDeadlineNotifications(env, now = new Date()) {
         state[slot] = s; await putSetting(db, channel.stateKey, JSON.stringify(state)).run();
         try {
           const mode = slot === 'day' ? settings.dayMode : settings.nightMode;
-          const plain = { type: 'text', text: await lineBody(db, events, mode, null, multi) };
+          const channelGroups = channels.split ? channel.groups : null;
+          const plain = { type: 'text', text: await lineBody(db, events, mode, null, multi, channelGroups) };
           // 21:00 list of members still 未確認: mention the ones who linked their LINE account.
           let message = plain;
           if (slot === 'night' && mode === 'unconfirmed') {
-            const links = new Map((await all(db, 'SELECT l.member_id, l.user_id FROM line_links l JOIN members m ON m.id = l.member_id WHERE m.active = 1')).map(r => [r.member_id, r.user_id]));
-            if (links.size) message = await lineBody(db, events, mode, links, multi);
+            const checked = await verifiedLineMentions(db, events, channel, channelGroups);
+            s.eligible = checked.eligible; s.linked = checked.linked; s.verified = checked.verified;
+            if (checked.links.size) message = await lineBody(db, events, mode, checked.links, multi, channelGroups);
+            s.mentions = message.type === 'textV2' ? Object.keys(message.substitution).length : 0;
           }
           // The same retry key all day: if LINE accepted a request whose response was lost, the retry gets 409 instead of a duplicate post.
           const post = (msg, key) => fetch('https://api.line.me/v2/bot/message/push', { method: 'POST',
@@ -739,7 +775,7 @@ async function sendDeadlineNotifications(env, now = new Date()) {
           let response = await post(message, s.retryKey);
           if (message.type === 'textV2' && response.status === 400) {
             // e.g. a linked member left the group: still deliver the list, without mentions.
-            s.plainKey = s.plainKey || uuid(); s.mentionError = true;
+            s.plainKey = s.plainKey || uuid(); s.mentionError = true; s.mentions = 0;
             response = await post(plain, s.plainKey);
           }
           s.sent = response.status === 200 || response.status === 409; s.lastStatus = 'HTTP ' + response.status;
