@@ -550,3 +550,9 @@ dialog::backdrop{background:rgba(18,35,63,.45)}
 @media (min-width:1100px){
   .event-grid.calendar-day-events{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+
+/* UI quality review: visible initial loading state; keep app auth unchanged. */
+.startup-fallback{min-height:160px;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:8px}.startup-fallback h2,.startup-fallback p{margin:0}.startup-fallback .loading-spinner{margin:0 0 4px}.startup-fallback p{line-height:1.7;text-wrap:pretty}.startup-fallback noscript{font-size:14px}
+@media(prefers-reduced-motion:reduce){.startup-fallback .loading-spinner{animation:none;border-top-color:var(--blue)}}
+
+.startup-description{color:var(--muted);font-size:14px;line-height:1.5;margin:0;text-align:center}
