@@ -15,7 +15,7 @@
 <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.13.2/firebase-app.js">
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.13.2/firebase-auth.js">
-<link rel="stylesheet" href="./styles.css?v=20261231ui"></head><body><div id="startup-screen" class="startup-screen" role="status" aria-label="読み込み中">
+<link rel="stylesheet" href="./styles.css?v=20261231inbox"></head><body><div id="startup-screen" class="startup-screen" role="status" aria-label="読み込み中">
   <div class="startup-content"><div class="startup-mark"><svg viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" fill="#12233f"/><defs><mask id="startup-hole"><rect x="-400" y="-400" width="800" height="800" fill="#fff"/><polygon points="-49.5,-54.0 -35.4,-15.4 5.7,-13.9 -26.7,11.4 -15.4,50.9 -49.5,28.0 -83.6,50.9 -72.3,11.4 -104.7,-13.9 -63.6,-15.4" fill="#000"/></mask></defs><g transform="translate(244 262) scale(1.04) rotate(-12)"><path class="ticket" d="M-145.0,-95.0 H61.0 A22,22 0 0 1 83.0,-73.0 V73.0 A22,22 0 0 1 61.0,95.0 H-145.0 A22,22 0 0 1 -167.0,73.0 V26.0 A26,26 0 0 0 -167.0,-26.0 V-73.0 A22,22 0 0 1 -145.0,-95.0 Z" fill="#ffffff" mask="url(#startup-hole)"/><circle cx="83.0" cy="-77.0" r="6.5" fill="#12233f"/><circle cx="83.0" cy="-51.3" r="6.5" fill="#12233f"/><circle cx="83.0" cy="-25.7" r="6.5" fill="#12233f"/><circle cx="83.0" cy="0.0" r="6.5" fill="#12233f"/><circle cx="83.0" cy="25.7" r="6.5" fill="#12233f"/><circle cx="83.0" cy="51.3" r="6.5" fill="#12233f"/><circle cx="83.0" cy="77.0" r="6.5" fill="#12233f"/><g class="stub-tear"><g class="stub" transform="translate(99.0 8) rotate(11 0 95.0)"><path d="M22,-95.0 H74 A22,22 0 0 1 96,-73.0 V-26.0 A26,26 0 0 0 96,26.0 V73.0 A22,22 0 0 1 74,95.0 H22 A22,22 0 0 1 0,73.0 V-73.0 A22,22 0 0 1 22,-95.0 Z" fill="#ff5b45"/></g></g></g></svg></div><strong class="startup-title">Ticket Management</strong><p class="startup-description">ログイン状態を確認しています…</p></div>
 </div>
 <script id="startup-once">try{var d=new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Tokyo'});if(localStorage.getItem('ticket-startup-day')===d)document.getElementById('startup-screen').remove();else localStorage.setItem('ticket-startup-day',d)}catch(e){}</script>
@@ -403,6 +403,11 @@ function render(){
   window.scrollTo({top:scrollY,left:scrollX,behavior:'instant'});
   finishStartup();
 }
+function bindDeadlineInbox(){
+ if($('today-application-alert'))$('today-application-alert').onclick=()=>{clearTimeout(searchTimer);const allPending=applicationFilter==='本日締切未確認'&&!groupFilter&&!searchQuery&&myFilter==='すべて';archiveView=false;applicationFilter=allPending?'':'本日締切未確認';groupFilter='';searchQuery='';myFilter='すべて';viewMode='list';render()};
+ document.querySelectorAll('[data-inbox-group]').forEach(b=>b.onclick=()=>{clearTimeout(searchTimer);archiveView=false;groupFilter=b.dataset.inboxGroup;applicationFilter='本日締切未確認';myFilter='すべて';searchQuery='';viewMode='list';render();$('lives')?.scrollIntoView({block:'start',behavior:'instant'})});
+}
+function updateDeadlineInbox(){const host=document.querySelector('.deadline-inbox');if(host&&!archiveView){const today=japanDay();host.outerHTML=deadlineInbox(pendingToday(today),today);bindDeadlineInbox()}}
 function updateSaveView(action){
   if(action!=='attendance'||!$('lives')){render();return}
   const host=$('sync-host');if(host){const expanded=host.querySelector('details')?.open;host.innerHTML=syncPanel();if(expanded&&host.querySelector('details'))host.querySelector('details').open=true;bindSyncPanel()}
@@ -416,7 +421,7 @@ function updateSaveView(action){
     const details=card.querySelector('.tile-attendance');
     if(details){const template=document.createElement('template');template.innerHTML=attendanceDropdown(live);const fresh=template.content.firstElementChild;if(details.innerHTML!==fresh.innerHTML)details.innerHTML=fresh.innerHTML}
   });
-  showRefreshState();
+  updateDeadlineInbox();showRefreshState();
 }
 const WIDGET_TYPES=[
   {type:'today',name:'今日の締切',size:'小・中',desc:'今日が抽選締切のイベントと、自分の申込状況。締切がない日は次の締切を表示します。'},
@@ -682,14 +687,31 @@ function accountMenu(){
   const name=esc(data.me.name),admin=data.me.isAdmin,role=admin?'管理者':'メンバー';
   return `<details class="account-menu"><summary class="account-trigger" aria-label="アカウントメニュー：${name}（${role}）"><span class="avatar" aria-hidden="true">${esc(String(data.me.name||'?').slice(0,1))}</span><span class="account-name">${name}</span><span class="account-caret" aria-hidden="true"></span></summary><div class="account-panel"><p class="account-meta"><span class="account-name">${name}</span><span class="role-badge">${role}</span></p><button type="button" id="notification-settings">通知設定</button>${isIosHomeScreenApp()?'<button type="button" id="link-browser">リンクを開くブラウザ</button>':''}${usesCloudflare()?'<button type="button" id="line-link">LINE連携</button><button type="button" id="widget-settings">iPhoneウィジェット</button>':''}${admin&&usesCloudflare()?'<button type="button" id="member-admin">メンバー管理</button>':''}${admin?'<button type="button" id="line-admin-settings">LINE配信設定</button>':''}${admin&&usesCloudflare()?'<button type="button" id="line-reminder-copy">LINEリマインド文コピー</button>':''}<button type="button" id="permissions-help">権限・できること</button><p class="theme-switch-label" id="theme-label">表示</p><div class="theme-switch" role="group" aria-labelledby="theme-label">${[['auto','自動'],['light','ライト'],['dark','ダーク']].map(([v,l])=>`<button type="button" data-theme-mode="${v}" aria-pressed="${themeMode()===v}">${l}</button>`).join('')}</div><button type="button" id="logout">ログアウト</button></div></details>`;
 }
-function renderHome(){if(!data)return;const today=japanDay();lastDay=today;const todayPending=(data.lives||[]).filter(l=>!l.archived&&l.lotteryDeadline===today&&myApplicationStatus(l)==='未確認').length;const lives=sortedEvents(data.lives.filter(l=>archiveView?l.archived===true:(l.date>=today&&!l.archived)),today);if(selected&&!lives.some(x=>x.id===selected))selected='';const groups=[...new Set(lives.flatMap(l=>l.groups||[]))].sort((a,b)=>a.localeCompare(b,'ja'));if(groupFilter&&!groups.includes(groupFilter))groupFilter='';
+function deadlineInboxGroups(pending){
+ const map=new Map();let unknown=0;
+ for(const live of pending){
+   const groups=[...new Set((live.groups||[]).filter(g=>typeof g==='string'&&g.trim()))];
+   if(!groups.length){unknown++;continue}
+   for(const group of groups)map.set(group,(map.get(group)||0)+1)
+ }
+ return {groups:[...map].sort((a,b)=>a[0].localeCompare(b[0],'ja')),unknown};
+}
+function pendingToday(today){return (data.lives||[]).filter(l=>!l.archived&&l.date>=today&&l.lotteryDeadline===today&&myApplicationStatus(l)==='未確認')}
+function deadlineInbox(pending,today){
+ const {groups,unknown}=deadlineInboxGroups(pending);
+ return `<section class="deadline-inbox" aria-label="自分の本日の締切"><div class="inbox-heading"><div><p class="eyebrow">TODAY / 申込チェック</p><h2>本日の締切</h2><p class="inbox-date">${esc(eventDateLabel(today))} · 自分の申込状況${cachedView?'（前回の表示）':''}</p></div><span class="inbox-total ${pending.length?'has-pending':''}"><strong>${pending.length}</strong>件 未確認</span></div>
+ ${pending.length?`<div class="inbox-groups">${groups.map(([name,count])=>`<button type="button" class="inbox-group" data-inbox-group="${esc(name)}"><span>${esc(name)}</span><strong>${count}件 ›</strong></button>`).join('')}${unknown?`<div class="inbox-group inbox-unknown"><span>出演グループ未登録</span><strong>${unknown}件</strong></div>`:''}</div><p class="inbox-hint">複数出演の公演は各グループに表示。未確認の合計は重複なし。</p><button type="button" id="today-application-alert" class="today-alert" aria-pressed="${applicationFilter==='本日締切未確認'&&!groupFilter&&!searchQuery&&myFilter==='すべて'}"><span>${applicationFilter==='本日締切未確認'&&!groupFilter&&!searchQuery&&myFilter==='すべて'?'すべての公演を表示':'未確認の公演をすべて表示'}</span><span class="today-alert-action">›</span></button>`:'<p class="inbox-clear">✓ 本日締切の未確認公演はありません。</p>'}</section>`;
+}
+function renderHome(){if(!data)return;const today=japanDay();lastDay=today;const todayPending=pendingToday(today);const lives=sortedEvents(data.lives.filter(l=>archiveView?l.archived===true:(l.date>=today&&!l.archived)),today);if(selected&&!lives.some(x=>x.id===selected))selected='';const groups=[...new Set(lives.flatMap(l=>l.groups||[]))].sort((a,b)=>a.localeCompare(b,'ja'));if(groupFilter&&!groups.includes(groupFilter))groupFilter='';
 $('account').innerHTML=accountMenu();
 const closeAccount=()=>{const m=document.querySelector('.account-menu');if(m)m.open=false};
 $('logout').onclick=async()=>{closeAccount();if(busy)return;if(outbox.length){notice('保存の保留を解決してからログアウトしてください');return}confirmedData=null;rememberMember('');notice('');await auth?.signOut();chooseMemberScreen()};
 const surplusTotal=personalSurplusEvents().reduce((n,x)=>n+x.tickets.length,0);
 $('app').innerHTML=`<div id="sync-host">${syncPanel()}</div>
-<div class="home-head"><h1>${archiveView?'アーカイブ':'イベント一覧'}</h1><div class="actions"><button id="reload">再読込</button>${data.me.isAdmin&&usesCloudflare()?'<button type="button" id="reminder-copy-home">リマインド文コピー</button>':''}<button class="primary" id="new-live">＋ イベント登録</button></div></div>
-${archiveView?`<div class="archive-banner"><span>終了・アーカイブしたイベントを表示しています</span><button type="button" id="archive-exit">開催予定に戻る</button></div>`:todayPending?`<button type="button" id="today-application-alert" class="today-alert" aria-pressed="${applicationFilter==='本日締切未確認'}"><span>本日締切で申込状況が未確認</span><strong>${todayPending}</strong><span>件</span><span class="today-alert-action">${applicationFilter==='本日締切未確認'?'すべて表示':'絞り込む'}</span></button>`:''}
+<div class="home-head"><div class="home-title"><p class="eyebrow">TICKET DESK</p><h1>${archiveView?'アーカイブ':'イベント一覧'}</h1></div><div class="actions"><button id="reload">再読込</button><button class="primary" id="new-live">＋ イベント登録</button></div></div>
+${archiveView?`<div class="archive-banner"><span>終了・アーカイブしたイベントを表示しています</span><button type="button" id="archive-exit">開催予定に戻る</button></div>`:deadlineInbox(todayPending,today)}
+${data.me.isAdmin&&usesCloudflare()?`<div class="inbox-reminder"><div><strong>LINE配信・手動コピー</strong><p>送信上限などで配信できないとき、グループ別の最新文面をコピー。</p></div><button type="button" id="reminder-copy-home">リマインド文コピー ›</button></div>`:''}
+<div class="event-list-heading"><h2>${archiveView?'アーカイブ検索':'公演を探す'}</h2><span>出演グループ・申込状況から絞り込み</span></div>
 <div class="filter-bar"><div><label for="search" class="sr-only">イベントを探す</label><input id="search" type="search" class="search" placeholder="イベント・会場・グループ" value="${esc(searchQuery)}"></div><button type="button" id="toggle-filters" class="filter-toggle" aria-expanded="${mobileFiltersOpen}" aria-controls="filter-panel"></button>
 <div class="filter-panel" id="filter-panel"><div class="filter-selects"><div><label for="group-filter">出演グループ</label><select id="group-filter"><option value="">すべてのグループ</option>${groups.map(g=>`<option value="${esc(g)}" ${g===groupFilter?'selected':''}>${esc(g)}</option>`).join('')}</select></div><div><label for="application-filter">申込状況</label><select id="application-filter"><option value="">申込状況：すべて</option><option value="未確認" ${applicationFilter==='未確認'?'selected':''}>未確認</option><option value="本日締切未確認" ${applicationFilter==='本日締切未確認'?'selected':''}>本日締切で未確認</option><option value="申込済み" ${applicationFilter==='申込済み'?'selected':''}>申込済み</option><option value="申込不要" ${applicationFilter==='申込不要'?'selected':''}>申込不要</option></select></div></div><div class="my-filters" role="group" aria-label="自分の状況で絞り込み">${['すべて','参戦予定','未回答','自分の余りあり'].map(f=>`<button type="button" data-my-filter="${f}" aria-pressed="${myFilter===f}">${f}</button>`).join('')}</div></div></div>
 <div class="results-toolbar"><div class="results-info"><span id="event-count" role="status" aria-live="polite"></span><button type="button" id="my-surplus-list" class="my-surplus-list" aria-label="自分の余り一覧（開催予定の全イベント）">自分の余り ${surplusTotal}枚</button><button type="button" id="clear-filters" hidden>絞り込み解除</button></div><div class="results-tools"><div class="view-switch" role="group" aria-label="表示方法"><button type="button" data-view="list" aria-pressed="${viewMode==='list'}">リスト</button><button type="button" data-view="calendar" aria-pressed="${viewMode==='calendar'}">カレンダー</button></div></div></div>
@@ -699,7 +721,7 @@ $('app').classList.toggle('filters-expanded',mobileFiltersOpen);updateFilterTogg
 $('toggle-filters').onclick=()=>{mobileFiltersOpen=!mobileFiltersOpen;$('app').classList.toggle('filters-expanded',mobileFiltersOpen);updateFilterToggle()};
 const toggleArchive=()=>{archiveView=!archiveView;applicationFilter='';render();window.scrollTo({top:0,behavior:'instant'})};
 if($('archive-toggle'))$('archive-toggle').onclick=toggleArchive;if($('archive-exit'))$('archive-exit').onclick=toggleArchive;
-if($('today-application-alert'))$('today-application-alert').onclick=()=>{archiveView=false;applicationFilter=applicationFilter==='本日締切未確認'?'':'本日締切未確認';render()};
+bindDeadlineInbox();
 $('application-filter').onchange=e=>{applicationFilter=e.target.value;drawTiles(lives,today)};
 $('notification-settings').onclick=()=>{closeAccount();import('./notifications.js').then(m=>m.open(memberId)).catch(()=>notice('通知設定を開けませんでした。再読込してください。'))};
 if($('line-admin-settings'))$('line-admin-settings').onclick=()=>{closeAccount();lineSettingsForm()};

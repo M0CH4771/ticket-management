@@ -556,3 +556,61 @@ dialog::backdrop{background:rgba(18,35,63,.45)}
 @media(prefers-reduced-motion:reduce){.startup-fallback .loading-spinner{animation:none;border-top-color:var(--blue)}}
 
 .startup-description{color:var(--muted);font-size:14px;line-height:1.5;margin:0;text-align:center}
+
+/* Deadline inbox v1 — presentation only; existing data, copy and auth unchanged. */
+:root{--page-x:14px}
+main{max-width:1160px}
+.home-head{align-items:flex-end;gap:8px}
+.home-title{min-width:0}
+.eyebrow{margin:0 0 2px;color:var(--ink-3);font-size:10px;font-weight:800;letter-spacing:.12em;line-height:1.4}
+.home-head .actions{gap:6px;flex-shrink:0}
+.home-head #reload,.home-head #new-live{min-height:44px;padding:9px 11px}
+.deadline-inbox{margin-top:14px;padding:14px;border:1px solid var(--line-strong);border-radius:12px;background:var(--surface)}
+.inbox-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.inbox-heading h2{font-size:20px;letter-spacing:-.03em}
+.inbox-date{margin:4px 0 0;color:var(--ink-2);font-size:12px}
+.inbox-total{display:flex;align-items:baseline;gap:3px;white-space:nowrap;padding:6px 9px;border-radius:8px;background:var(--green-tint);color:var(--green-ink);font-size:12px;font-weight:700}
+.inbox-total.has-pending{background:var(--coral-tint);color:var(--coral-ink)}
+.inbox-total strong{font-size:24px;line-height:1;font-variant-numeric:tabular-nums}
+.inbox-groups{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:12px}
+.inbox-group{min-height:44px;display:flex;align-items:center;justify-content:space-between;gap:6px;border:1px solid var(--line);border-radius:8px;padding:8px;background:var(--surface-2);white-space:normal;min-width:0;text-align:left;font-size:12px;line-height:1.35}
+.inbox-group span{overflow-wrap:anywhere;min-width:0}
+.inbox-group strong{flex:none;color:var(--coral-ink);font-variant-numeric:tabular-nums}
+.inbox-unknown{color:var(--ink-2)}
+.inbox-hint{font-size:11px;color:var(--ink-3);margin:7px 0 0;line-height:1.55}
+.inbox-clear{margin:10px 0 0;font-size:13px;color:var(--green-ink)}
+.deadline-inbox .today-alert{min-height:44px;gap:5px;margin-top:8px;padding:8px 9px;font-size:12px}
+.deadline-inbox .today-alert strong{font-size:18px}
+.inbox-reminder{display:flex;align-items:center;justify-content:space-between;gap:10px;border:1px solid var(--line);border-radius:10px;background:var(--surface);margin-top:8px;padding:10px 12px}
+.inbox-reminder strong{font-size:13px;line-height:1.4}
+.inbox-reminder p{font-size:11px;color:var(--ink-2);line-height:1.5;margin:2px 0 0}
+.inbox-reminder button{flex:none;min-height:44px;white-space:normal;font-size:12px;color:var(--blue-ink);border-color:var(--blue-line);background:var(--blue-tint);padding:7px 9px;max-width:45%}
+.event-list-heading{margin:20px 0 0;display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.event-list-heading span{font-size:11px;color:var(--ink-3);text-align:right;line-height:1.4}
+.filter-bar{margin-top:8px}
+.event-tile{border-radius:10px}
+.event-tile>*:not(.ev-stub){padding-inline:12px}
+.ev-main{padding-top:10px}
+.ev-title{font-size:16px;font-weight:750;letter-spacing:-.01em}
+.ev-facts-row{margin-top:8px}
+.ev-me{margin-top:9px}
+.group-tag{background:var(--blue-tint);color:var(--blue-ink);border:1px solid var(--blue-line);border-radius:5px;font-weight:650}
+.ev-facts-row a{min-height:44px}
+#lives{scroll-margin-top:12px}
+#reminder-copy-content>.line-ch{border:1px solid var(--line-strong);border-radius:10px;background:var(--surface-2);padding:12px;margin-top:18px}
+#reminder-copy-content>.line-ch legend{background:var(--surface);border:1px solid var(--line-strong);border-radius:6px;padding:4px 8px;color:var(--blue-ink);font-size:13px;white-space:normal}
+#reminder-copy-content .line-ch textarea{font-size:13px;line-height:1.6;min-height:128px;background:var(--surface)}
+#reminder-copy-content .line-ch .actions{justify-content:flex-end; margin:6px 0 14px}
+#reminder-copy-content .line-ch .actions button{white-space:normal}
+#reminder-copy-refresh{width:100%;min-height:44px}
+@media (min-width:720px){
+ :root{--page-x:24px}
+ .deadline-inbox{padding:16px 18px}
+ .inbox-groups{grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}
+ .inbox-group{font-size:14px;padding:9px 12px}
+ .inbox-reminder p{font-size:12px}
+ .inbox-reminder button{font-size:14px}
+ .event-list-heading{margin-top:22px}
+ .ev-title{font-size:18px}
+}
+@media(max-width:359px){.home-head{flex-wrap:wrap}.inbox-reminder{align-items:flex-start}.inbox-reminder button{max-width:43%}.inbox-group{font-size:11px}}
