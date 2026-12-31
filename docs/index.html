@@ -575,6 +575,100 @@ async function lineSettingsForm(){
     });
   }catch(e){notice(e.message)}
 }
+// Build copy-only text from the authenticated, freshly fetched snapshot. Keep the
+// same group/attendance rules as worker.js; never call LINE or change send state.
+function reminderDrafts(snapshot,settings,today){
+  const normalize=v=>String(v??'').normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
+  const groups=v=>Array.isArray(v)?v:[];
+  const kanaDate=v=>String(v??'').replace(/-/g,'/');
+  const active=(settings.channels||[]).filter(c=>c.ready&&c.groupLinked&&(settings.split||c.n===1));
+  const events=(snapshot.lives||[]).filter(l=>!l.archived&&l.date>=today&&l.lotteryDeadline===today)
+    .sort((a,b)=>a.date.localeCompare(b.date)||a.title.localeCompare(b.title,'ja'));
+  const handles=(c,gs)=>groups(c.groups).some(g=>gs.includes(normalize(g)));
+  const records=new Map((snapshot.attendance||[]).map(a=>[JSON.stringify([a.liveId,a.memberId]),a]));
+  const heading='【本日締切】\n対象日：'+kanaDate(today);
+  const chunks=blocks=>{
+    const pages=[];let page=heading;
+    for(const block of blocks){
+      // Normally each block fits on one page. If unusually long, split without
+      // dropping events or names; keep each copied LINE text comfortably below 5000 chars.
+      const pieces=[];let part='';
+      for(const line of block.split('\n')){
+        if(part.length+line.length+1>4400){if(part)pieces.push(part);part=''}
+        if(line.length>4400){for(const ch of line){if(part.length+ch.length>4400){pieces.push(part);part=''}part+=ch}}
+        else part+=(part?'\n':'')+line;
+      }
+      if(part)pieces.push(part);
+      for(const piece of pieces){if(page.length+piece.length+2>4500){pages.push(page);page=heading}page+='\n\n'+piece;}
+    }
+    if(page!==heading||!pages.length)pages.push(page);
+    return pages;
+  };
+  const eventLines=l=>['開催日：'+kanaDate(l.date),'イベント名：'+l.title,'出演グループ：'+(groups(l.groups).join('、')||'未登録'),
+    ...(active.length>1&&!groups(l.groups).length?['※出演グループが未登録のため、すべてのLINEグループへの対象です。チケマネで出演グループを登録してください']:[]),
+    'チケットURL：'+(l.purchaseUrl||'未登録'),'枠数：'+(l.requiredThrows!==''&&l.requiredThrows!=null?l.requiredThrows+'枚':'未設定')];
+  return active.map(channel=>{
+    const routed=events.filter(l=>{
+      if(active.length<=1||!groups(channel.groups).length)return true;
+      const gs=groups(l.groups).map(normalize);
+      return !gs.length||handles(channel,gs)||!active.some(c=>groups(c.groups).length&&handles(c,gs));
+    });
+    const pending=routed.map(l=>{
+      const eg=new Set(groups(l.groups).map(normalize)),cg=new Set(groups(channel.groups).map(normalize));
+      const names=(snapshot.members||[]).filter(m=>{
+        if(settings.split&&!groups(m.groups).some(g=>cg.has(normalize(g))&&eg.has(normalize(g))))return false;
+        const a=records.get(JSON.stringify([l.id,m.id]));
+        return !a||(a.status!=='不参加'&&!['申込済み','申込不要'].includes(a.applied));
+      }).map(m=>String(m.name));
+      return {live:l,names};
+    }).filter(x=>x.names.length);
+    const slot=(time,mode)=>{
+      const unconfirmed=mode==='unconfirmed';
+      if(!routed.length)return {time,mode,events:0,people:0,texts:[]};
+      const blocks=unconfirmed?pending.map(x=>[...eventLines(x.live),'未確認：'+x.names.join('、')].join('\n')):routed.map(l=>eventLines(l).join('\n'));
+      return {time,mode,events:unconfirmed?pending.length:routed.length,people:unconfirmed?new Set(pending.flatMap(x=>x.names)).size:0,
+        texts:chunks(blocks.length?blocks:['申込状況の未確認はありません。'])};
+    };
+    return {n:channel.n,groups:settings.split?groups(channel.groups):[],slots:[slot(settings.dayTime||'12:00',settings.dayMode||'all'),slot(settings.nightTime||'21:00',settings.nightMode||'unconfirmed')]};
+  });
+}
+async function reminderCopyForm(){
+  if(!data?.me?.isAdmin||!usesCloudflare()){notice('LINEリマインド文のコピーは管理者のみ利用できます');return;}
+  if(busy)return;
+  managerLiveId='';managerMode='';
+  modal('LINEリマインド文コピー','<p class="muted">送信上限などで自動配信できない場合、こちらからグループ別の文面をコピーできます。LINEへの送信・配信状態の変更は行いません。</p><div id="reminder-copy-content" role="status" aria-live="polite">最新の締切・申込状況を確認中…</div>',()=>{});
+  $('submit-save').hidden=true;
+  const node=$('reminder-copy-content'),requestedMember=memberId;
+  try{
+    const [fresh,settings]=await Promise.all([rpc('getData',requestedMember),rpc('getAdminSettings')]);
+    if(!$('modal').open||$('reminder-copy-content')!==node||memberId!==requestedMember)return;
+    if(!fresh?.me?.isAdmin||fresh.me.id!==requestedMember)throw new Error('管理者の権限を確認できませんでした。');
+    const today=japanDay(),drafts=reminderDrafts(fresh,settings,today);
+    const texts=[];
+    const formatSlot=slot=>{
+      const label=slot.time+' '+(slot.mode==='unconfirmed'?'未確認者':'締切一覧');
+      if(!slot.texts.length)return '<p><b>'+esc(label)+'</b><br><span class="muted">対象イベントなし</span></p>';
+      return '<p><b>'+esc(label)+'</b>　'+slot.events+'件'+(slot.mode==='unconfirmed'?'・未確認 '+slot.people+'人':'')+'</p>'+slot.texts.map((text,i)=>{
+        const index=texts.push(text)-1,part=slot.texts.length>1?'（'+(i+1)+'/'+slot.texts.length+'）':'';
+        return '<label for="reminder-text-'+index+'">'+esc(label+part)+'</label><textarea id="reminder-text-'+index+'" rows="6" readonly>'+esc(text)+'</textarea><div class="actions"><button type="button" class="primary" data-reminder-copy="'+index+'">'+esc(label+'をコピー'+part)+'</button></div>';
+      }).join('');
+    };
+    node.innerHTML='<p class="muted">対象日：'+esc(today.replace(/-/g,'/'))+'／取得：'+esc(new Date(fresh.updatedAt).toLocaleTimeString('ja-JP',{timeZone:'Asia/Tokyo',hour:'2-digit',minute:'2-digit'}))+' JST（サーバー保存済みのデータ）</p><p class="muted">LINEで貼り付けてください。名前は通常の文字で、@メンションはLINE側で手動追加が必要です。送信前に送り先を確認してください。</p><button type="button" id="reminder-copy-refresh">最新状況で作り直す</button>'+(
+      drafts.length?drafts.map(d=>'<fieldset class="line-ch"><legend>LINEグループ'+esc(d.n)+'｜'+esc(d.groups.join('・')||'全グループ')+'</legend>'+d.slots.map(formatSlot).join('')+'</fieldset>').join(''):'<p class="muted">設定済みのLINE配信先がありません。LINE配信設定を確認してください。</p>');
+    node.removeAttribute('role');
+    $('reminder-copy-refresh').onclick=()=>reminderCopyForm();
+    node.querySelectorAll('[data-reminder-copy]').forEach(b=>b.onclick=async()=>{
+      if(japanDay()!==today){notice('日付が変わりました。「最新状況で作り直す」を押してください');return;}
+      const index=Number(b.dataset.reminderCopy),text=texts[index];if(typeof text!=='string')return;
+      try{await navigator.clipboard.writeText(text);notice('リマインド文をコピーしました');const original=b.textContent;b.textContent='コピーしました';setTimeout(()=>{if(b.isConnected)b.textContent=original},1800)}
+      catch(e){const area=$('reminder-text-'+index);if(area){area.focus();area.select();area.setSelectionRange(0,area.value.length)}notice('クリップボードへのコピーができません。選択された文面を長押ししてコピーしてください。')}
+    });
+  }catch(e){
+    if(!$('modal').open||$('reminder-copy-content')!==node)return;
+    node.innerHTML='<p class="muted">'+esc(e.message||'最新の情報を取得できませんでした')+'</p><button type="button" id="reminder-copy-refresh">再読込</button>';
+    $('reminder-copy-refresh').onclick=()=>reminderCopyForm();
+  }
+}
 function filterCount(){return (groupFilter?1:0)+(applicationFilter?1:0)+(myFilter!=='すべて'?1:0)}
 function updateFilterToggle(){const b=$('toggle-filters');if(!b)return;const n=filterCount();b.innerHTML='絞り込み'+(n?`<span class="filter-count">${n}</span>`:'');b.setAttribute('aria-expanded',String(mobileFiltersOpen))}
 function themeMode(){try{const t=localStorage.getItem('ticket-theme');return t==='light'||t==='dark'?t:'auto'}catch(e){return 'auto'}}
@@ -586,7 +680,7 @@ function applyTheme(mode){
 }
 function accountMenu(){
   const name=esc(data.me.name),admin=data.me.isAdmin,role=admin?'管理者':'メンバー';
-  return `<details class="account-menu"><summary class="account-trigger" aria-label="アカウントメニュー：${name}（${role}）"><span class="avatar" aria-hidden="true">${esc(String(data.me.name||'?').slice(0,1))}</span><span class="account-name">${name}</span><span class="account-caret" aria-hidden="true"></span></summary><div class="account-panel"><p class="account-meta"><span class="account-name">${name}</span><span class="role-badge">${role}</span></p><button type="button" id="notification-settings">通知設定</button>${isIosHomeScreenApp()?'<button type="button" id="link-browser">リンクを開くブラウザ</button>':''}${usesCloudflare()?'<button type="button" id="line-link">LINE連携</button><button type="button" id="widget-settings">iPhoneウィジェット</button>':''}${admin&&usesCloudflare()?'<button type="button" id="member-admin">メンバー管理</button>':''}${admin?'<button type="button" id="line-admin-settings">LINE配信設定</button>':''}<button type="button" id="permissions-help">権限・できること</button><p class="theme-switch-label" id="theme-label">表示</p><div class="theme-switch" role="group" aria-labelledby="theme-label">${[['auto','自動'],['light','ライト'],['dark','ダーク']].map(([v,l])=>`<button type="button" data-theme-mode="${v}" aria-pressed="${themeMode()===v}">${l}</button>`).join('')}</div><button type="button" id="logout">ログアウト</button></div></details>`;
+  return `<details class="account-menu"><summary class="account-trigger" aria-label="アカウントメニュー：${name}（${role}）"><span class="avatar" aria-hidden="true">${esc(String(data.me.name||'?').slice(0,1))}</span><span class="account-name">${name}</span><span class="account-caret" aria-hidden="true"></span></summary><div class="account-panel"><p class="account-meta"><span class="account-name">${name}</span><span class="role-badge">${role}</span></p><button type="button" id="notification-settings">通知設定</button>${isIosHomeScreenApp()?'<button type="button" id="link-browser">リンクを開くブラウザ</button>':''}${usesCloudflare()?'<button type="button" id="line-link">LINE連携</button><button type="button" id="widget-settings">iPhoneウィジェット</button>':''}${admin&&usesCloudflare()?'<button type="button" id="member-admin">メンバー管理</button>':''}${admin?'<button type="button" id="line-admin-settings">LINE配信設定</button>':''}${admin&&usesCloudflare()?'<button type="button" id="line-reminder-copy">LINEリマインド文コピー</button>':''}<button type="button" id="permissions-help">権限・できること</button><p class="theme-switch-label" id="theme-label">表示</p><div class="theme-switch" role="group" aria-labelledby="theme-label">${[['auto','自動'],['light','ライト'],['dark','ダーク']].map(([v,l])=>`<button type="button" data-theme-mode="${v}" aria-pressed="${themeMode()===v}">${l}</button>`).join('')}</div><button type="button" id="logout">ログアウト</button></div></details>`;
 }
 function renderHome(){if(!data)return;const today=japanDay();lastDay=today;const todayPending=(data.lives||[]).filter(l=>!l.archived&&l.lotteryDeadline===today&&myApplicationStatus(l)==='未確認').length;const lives=sortedEvents(data.lives.filter(l=>archiveView?l.archived===true:(l.date>=today&&!l.archived)),today);if(selected&&!lives.some(x=>x.id===selected))selected='';const groups=[...new Set(lives.flatMap(l=>l.groups||[]))].sort((a,b)=>a.localeCompare(b,'ja'));if(groupFilter&&!groups.includes(groupFilter))groupFilter='';
 $('account').innerHTML=accountMenu();
@@ -594,7 +688,7 @@ const closeAccount=()=>{const m=document.querySelector('.account-menu');if(m)m.o
 $('logout').onclick=async()=>{closeAccount();if(busy)return;if(outbox.length){notice('保存の保留を解決してからログアウトしてください');return}confirmedData=null;rememberMember('');notice('');await auth?.signOut();chooseMemberScreen()};
 const surplusTotal=personalSurplusEvents().reduce((n,x)=>n+x.tickets.length,0);
 $('app').innerHTML=`<div id="sync-host">${syncPanel()}</div>
-<div class="home-head"><h1>${archiveView?'アーカイブ':'イベント一覧'}</h1><div class="actions"><button id="reload">再読込</button><button class="primary" id="new-live">＋ イベント登録</button></div></div>
+<div class="home-head"><h1>${archiveView?'アーカイブ':'イベント一覧'}</h1><div class="actions"><button id="reload">再読込</button>${data.me.isAdmin&&usesCloudflare()?'<button type="button" id="reminder-copy-home">リマインド文コピー</button>':''}<button class="primary" id="new-live">＋ イベント登録</button></div></div>
 ${archiveView?`<div class="archive-banner"><span>終了・アーカイブしたイベントを表示しています</span><button type="button" id="archive-exit">開催予定に戻る</button></div>`:todayPending?`<button type="button" id="today-application-alert" class="today-alert" aria-pressed="${applicationFilter==='本日締切未確認'}"><span>本日締切で申込状況が未確認</span><strong>${todayPending}</strong><span>件</span><span class="today-alert-action">${applicationFilter==='本日締切未確認'?'すべて表示':'絞り込む'}</span></button>`:''}
 <div class="filter-bar"><div><label for="search" class="sr-only">イベントを探す</label><input id="search" type="search" class="search" placeholder="イベント・会場・グループ" value="${esc(searchQuery)}"></div><button type="button" id="toggle-filters" class="filter-toggle" aria-expanded="${mobileFiltersOpen}" aria-controls="filter-panel"></button>
 <div class="filter-panel" id="filter-panel"><div class="filter-selects"><div><label for="group-filter">出演グループ</label><select id="group-filter"><option value="">すべてのグループ</option>${groups.map(g=>`<option value="${esc(g)}" ${g===groupFilter?'selected':''}>${esc(g)}</option>`).join('')}</select></div><div><label for="application-filter">申込状況</label><select id="application-filter"><option value="">申込状況：すべて</option><option value="未確認" ${applicationFilter==='未確認'?'selected':''}>未確認</option><option value="本日締切未確認" ${applicationFilter==='本日締切未確認'?'selected':''}>本日締切で未確認</option><option value="申込済み" ${applicationFilter==='申込済み'?'selected':''}>申込済み</option><option value="申込不要" ${applicationFilter==='申込不要'?'selected':''}>申込不要</option></select></div></div><div class="my-filters" role="group" aria-label="自分の状況で絞り込み">${['すべて','参戦予定','未回答','自分の余りあり'].map(f=>`<button type="button" data-my-filter="${f}" aria-pressed="${myFilter===f}">${f}</button>`).join('')}</div></div></div>
@@ -609,6 +703,8 @@ if($('today-application-alert'))$('today-application-alert').onclick=()=>{archiv
 $('application-filter').onchange=e=>{applicationFilter=e.target.value;drawTiles(lives,today)};
 $('notification-settings').onclick=()=>{closeAccount();import('./notifications.js').then(m=>m.open(memberId)).catch(()=>notice('通知設定を開けませんでした。再読込してください。'))};
 if($('line-admin-settings'))$('line-admin-settings').onclick=()=>{closeAccount();lineSettingsForm()};
+if($('line-reminder-copy'))$('line-reminder-copy').onclick=()=>{closeAccount();reminderCopyForm()};
+if($('reminder-copy-home'))$('reminder-copy-home').onclick=()=>{closeAccount();reminderCopyForm()};
 if($('member-admin'))$('member-admin').onclick=()=>{closeAccount();memberAdmin()};
 $('permissions-help').onclick=()=>{closeAccount();permissionInfo()};
 if($('widget-settings'))$('widget-settings').onclick=()=>{closeAccount();widgetSettings()};
