@@ -641,36 +641,72 @@ async function reminderCopyForm(){
   if(!data?.me?.isAdmin||!usesCloudflare()){notice('LINEリマインド文のコピーは管理者のみ利用できます');return;}
   if(busy)return;
   managerLiveId='';managerMode='';
-  modal('LINEリマインド文コピー','<p class="muted">送信上限などで自動配信できない場合、こちらからグループ別の文面をコピーできます。LINEへの送信・配信状態の変更は行いません。</p><div id="reminder-copy-content" role="status" aria-live="polite">最新の締切・申込状況を確認中…</div>',()=>{});
+  modal('LINEリマインド文コピー','<div id="reminder-copy-content" role="status" aria-live="polite">最新の締切・申込状況を確認中…</div>',()=>{});
   $('submit-save').hidden=true;
+  // Copy-only view: choosing a destination is not editing saved data.
+  $('form').oninput=null;$('form').onchange=null;
   const node=$('reminder-copy-content'),requestedMember=memberId;
   try{
     const [fresh,settings]=await Promise.all([rpc('getData',requestedMember),rpc('getAdminSettings')]);
     if(!$('modal').open||$('reminder-copy-content')!==node||memberId!==requestedMember)return;
-    if(!fresh?.me?.isAdmin||fresh.me.id!==requestedMember)throw new Error('管理者の権限を確認できませんでした。');
+    if(!fresh?.me?.isAdmin||fresh.me.id!==requestedMember||!data?.me?.isAdmin||data.me.id!==requestedMember)throw new Error('管理者の権限を確認できませんでした。');
     const today=japanDay(),drafts=reminderDrafts(fresh,settings,today);
-    const texts=[];
-    const formatSlot=slot=>{
-      const label=slot.time+' '+(slot.mode==='unconfirmed'?'未確認者':'締切一覧');
-      if(!slot.texts.length)return '<p><b>'+esc(label)+'</b><br><span class="muted">対象イベントなし</span></p>';
-      return '<p><b>'+esc(label)+'</b>　'+slot.events+'件'+(slot.mode==='unconfirmed'?'・未確認 '+slot.people+'人':'')+'</p>'+slot.texts.map((text,i)=>{
-        const index=texts.push(text)-1,part=slot.texts.length>1?'（'+(i+1)+'/'+slot.texts.length+'）':'';
-        return '<label for="reminder-text-'+index+'">'+esc(label+part)+'</label><textarea id="reminder-text-'+index+'" rows="6" readonly>'+esc(text)+'</textarea><div class="actions"><button type="button" class="primary" data-reminder-copy="'+index+'">'+esc(label+'をコピー'+part)+'</button></div>';
-      }).join('');
+    let clipboardBusy=false;
+    const copyNotice=(message,success=false)=>{notice(message);const inline=$('form-message');if(inline){inline.classList.toggle('reminder-success',success);inline.setAttribute('role',success?'status':'alert');}};
+    const liveModal=()=>Boolean($('modal').open&&$('reminder-copy-content')===node&&memberId===requestedMember&&data?.me?.isAdmin&&data.me.id===requestedMember);
+    const setClipboardBusy=value=>{
+      clipboardBusy=value;
+      if(!liveModal())return;
+      if($('reminder-channel'))$('reminder-channel').disabled=value;
+      node.querySelectorAll('[data-reminder-copy]').forEach(button=>button.disabled=value);
     };
-    node.innerHTML='<p class="muted">対象日：'+esc(today.replace(/-/g,'/'))+'／取得：'+esc(new Date(fresh.updatedAt).toLocaleTimeString('ja-JP',{timeZone:'Asia/Tokyo',hour:'2-digit',minute:'2-digit'}))+' JST（サーバー保存済みのデータ）</p><p class="muted">LINEで貼り付けてください。名前は通常の文字で、@メンションはLINE側で手動追加が必要です。送信前に送り先を確認してください。</p><button type="button" id="reminder-copy-refresh">最新状況で作り直す</button>'+(
-      drafts.length?drafts.map(d=>'<fieldset class="line-ch"><legend>LINEグループ'+esc(d.n)+'｜'+esc(d.groups.join('・')||'全グループ')+'</legend>'+d.slots.map(formatSlot).join('')+'</fieldset>').join(''):'<p class="muted">設定済みのLINE配信先がありません。LINE配信設定を確認してください。</p>');
+    const renderChannel=d=>{
+      const texts=[];
+      const target=d.groups.length?d.groups.join('・'):'全グループ';
+      const hasCopyableText=d.slots.some(slot=>slot.events>0&&slot.texts.length>0);
+      const hasNoUnconfirmed=d.slots.some(slot=>slot.mode==='unconfirmed'&&slot.events===0&&slot.texts.length>0);
+      const summaryState=$('reminder-summary-state');
+      if(summaryState){summaryState.textContent=hasCopyableText?'取得済み・コピー可':hasNoUnconfirmed?'未確認なし':'対象なし';summaryState.classList.toggle('is-ready',hasCopyableText||hasNoUnconfirmed);summaryState.classList.toggle('is-empty',!hasCopyableText&&!hasNoUnconfirmed)}
+      const slots=d.slots.map(slot=>{
+        const label=slot.time+' '+(slot.mode==='unconfirmed'?'未確認者':'締切一覧');
+        if(slot.mode==='unconfirmed'&&slot.events===0){const noTargets=!slot.texts.length;return '<section class="reminder-slot"><div class="reminder-slot-head"><strong>'+esc(label)+'</strong><span class="reminder-state '+(noTargets?'is-empty':'is-clear')+'">'+(noTargets?'対象なし':'未確認なし')+'</span></div><p class="reminder-slot-meta">'+(noTargets?'対象イベントはありません':'未確認のメンバーはいません')+'</p></section>'}
+        if(!slot.events)return '<section class="reminder-slot"><div class="reminder-slot-head"><strong>'+esc(label)+'</strong><span class="reminder-state is-empty">対象なし</span></div><p class="reminder-slot-meta">対象イベントはありません</p></section>';
+        return '<section class="reminder-slot"><div class="reminder-slot-head"><strong>'+esc(label)+'</strong><span class="reminder-state">'+slot.events+'件'+(slot.mode==='unconfirmed'?'・未確認 '+slot.people+'人':'')+'</span></div>'+slot.texts.map((text,i)=>{const index=texts.push(text)-1,part=slot.texts.length>1?'（'+(i+1)+'/'+slot.texts.length+'）':'';return '<details class="reminder-preview"><summary>文面を確認'+esc(part)+'・長押しコピー用</summary><label for="reminder-text-'+index+'">'+esc(label+part)+'</label><textarea id="reminder-text-'+index+'" rows="6" readonly>'+esc(text)+'</textarea></details><button type="button" class="primary reminder-copy-button" data-reminder-copy="'+index+'">'+esc(label+'をコピー'+part)+'</button>'}).join('')+'</section>';
+      }).join('');
+      const host=$('reminder-channel-content');host.innerHTML='<div class="reminder-channel-title"><strong>LINEグループ'+esc(d.n)+'</strong><span>'+esc(target)+'</span></div>'+slots;
+      host.querySelectorAll('[data-reminder-copy]').forEach(b=>b.onclick=async()=>{
+        const channel=String(d.n);
+        const current=()=>liveModal()&&$('reminder-channel')?.value===channel&&$('reminder-channel-content')===host&&b.isConnected&&host.contains(b);
+        if(!current()){copyNotice('管理者の権限またはコピー先を確認できませんでした。最新状況を再読込してください');return;}
+        if(japanDay()!==today){copyNotice('日付が変わりました。「最新状況を再読込」を押してください');return;}
+        if(clipboardBusy)return;
+        const index=Number(b.dataset.reminderCopy),text=texts[index];
+        if(typeof text!=='string')return;
+        const area=$('reminder-text-'+index); // exact textarea in the current rendered group
+        setClipboardBusy(true);
+        try{
+          await navigator.clipboard.writeText(text);
+          if(!current()||japanDay()!==today)return;
+          copyNotice('文面をコピーしました。表示中のLINEグループに貼り付けてください',true);
+          const original=b.textContent;b.textContent='コピー済み';setTimeout(()=>{if(current())b.textContent=original},1800);
+        }catch(e){
+          if(!current()||japanDay()!==today||!area?.isConnected||!host.contains(area))return;
+          area.closest('details').open=true;area.focus();area.select();area.setSelectionRange(0,area.value.length);
+          copyNotice('コピーできませんでした。選択された文面を長押ししてコピーしてください。');
+        }finally{setClipboardBusy(false);}
+      });
+      if(clipboardBusy)setClipboardBusy(true);
+    };
+    const getChannel=()=>drafts.find(d=>String(d.n)===$('reminder-channel').value)||drafts[0];
+    const hasConfiguredChannels=Array.isArray(settings?.channels)&&settings.channels.length>0;
+    const topState=drafts.length?'取得済み・コピー可':hasConfiguredChannels?'取得済み・接続先を確認できません':'取得済み・接続先なし';
+    node.innerHTML='<div class="reminder-status"><div><span id="reminder-summary-state" class="reminder-state '+(drafts.length?'is-ready':'is-empty')+'">'+topState+'</span><p>'+(drafts.length?'コピーのみ・実送信状況は不明です。':'LINEへの送信状況は不明です。接続先の状態をLINE配信設定で確認してください。')+'</p></div><button type="button" id="reminder-copy-refresh">再読込</button></div><p class="reminder-stamp">対象日 '+esc(today.replace(/-/g,'/'))+' · 取得 '+esc(new Date(fresh.updatedAt).toLocaleTimeString('ja-JP',{timeZone:'Asia/Tokyo',hour:'2-digit',minute:'2-digit'}))+' JST</p><details class="reminder-help"><summary>送信前に確認</summary><p>文面をコピーして、表示中のLINEグループに貼り付けてください。名前は通常の文字です。LINEへの送信と@メンション追加は手動です。LINEの配信状況や上限残量は表示していません。</p></details>'+(drafts.length?'<label for="reminder-channel">コピーするグループ</label><select id="reminder-channel">'+drafts.map(d=>'<option value="'+esc(String(d.n))+'">LINEグループ'+esc(d.n)+' · '+esc(d.groups.join('・')||'全グループ')+'</option>').join('')+'</select><div id="reminder-channel-content" aria-live="polite"></div>':'<div class="reminder-state-panel"><span class="reminder-state is-empty">'+(hasConfiguredChannels?'配信先の状態を確認できません':'接続先なし')+'</span><p>LINEへの実送信状況は不明です。LINE配信設定で接続先を確認してください。</p></div>');
     node.removeAttribute('role');
     $('reminder-copy-refresh').onclick=()=>reminderCopyForm();
-    node.querySelectorAll('[data-reminder-copy]').forEach(b=>b.onclick=async()=>{
-      if(japanDay()!==today){notice('日付が変わりました。「最新状況で作り直す」を押してください');return;}
-      const index=Number(b.dataset.reminderCopy),text=texts[index];if(typeof text!=='string')return;
-      try{await navigator.clipboard.writeText(text);notice('リマインド文をコピーしました');const original=b.textContent;b.textContent='コピーしました';setTimeout(()=>{if(b.isConnected)b.textContent=original},1800)}
-      catch(e){const area=$('reminder-text-'+index);if(area){area.focus();area.select();area.setSelectionRange(0,area.value.length)}notice('クリップボードへのコピーができません。選択された文面を長押ししてコピーしてください。')}
-    });
+    if($('reminder-channel')){$('reminder-channel').onchange=()=>{if(liveModal())renderChannel(getChannel())};renderChannel(drafts[0]);}
   }catch(e){
-    if(!$('modal').open||$('reminder-copy-content')!==node)return;
-    node.innerHTML='<p class="muted">'+esc(e.message||'最新の情報を取得できませんでした')+'</p><button type="button" id="reminder-copy-refresh">再読込</button>';
+    if(!$('modal').open||$('reminder-copy-content')!==node||memberId!==requestedMember)return;
+    node.innerHTML='<div class="reminder-state-panel"><span class="reminder-state is-error">接続失敗・状態不明</span><p>'+esc(e.message||'最新情報を取得できませんでした。接続または権限を確認してください。')+'</p><button type="button" id="reminder-copy-refresh">再読込</button></div>';
     $('reminder-copy-refresh').onclick=()=>reminderCopyForm();
   }
 }
@@ -710,7 +746,7 @@ const surplusTotal=personalSurplusEvents().reduce((n,x)=>n+x.tickets.length,0);
 $('app').innerHTML=`<div id="sync-host">${syncPanel()}</div>
 <div class="home-head"><div class="home-title"><p class="eyebrow">TICKET DESK</p><h1>${archiveView?'アーカイブ':'イベント一覧'}</h1></div><div class="actions"><button id="reload">再読込</button><button class="primary" id="new-live">＋ イベント登録</button></div></div>
 ${archiveView?`<div class="archive-banner"><span>終了・アーカイブしたイベントを表示しています</span><button type="button" id="archive-exit">開催予定に戻る</button></div>`:deadlineInbox(todayPending,today)}
-${data.me.isAdmin&&usesCloudflare()?`<div class="inbox-reminder"><div><strong>LINE配信・手動コピー</strong><p>送信上限などで配信できないとき、グループ別の最新文面をコピー。</p></div><button type="button" id="reminder-copy-home">リマインド文コピー ›</button></div>`:''}
+${data.me.isAdmin&&usesCloudflare()?`<div class="inbox-reminder"><strong>LINEリマインド</strong><button type="button" id="reminder-copy-home">LINE文面をコピー</button></div>`:''}
 <div class="event-list-heading"><h2>${archiveView?'アーカイブ検索':'公演を探す'}</h2><span>出演グループ・申込状況から絞り込み</span></div>
 <div class="filter-bar"><div><label for="search" class="sr-only">イベントを探す</label><input id="search" type="search" class="search" placeholder="イベント・会場・グループ" value="${esc(searchQuery)}"></div><button type="button" id="toggle-filters" class="filter-toggle" aria-expanded="${mobileFiltersOpen}" aria-controls="filter-panel"></button>
 <div class="filter-panel" id="filter-panel"><div class="filter-selects"><div><label for="group-filter">出演グループ</label><select id="group-filter"><option value="">すべてのグループ</option>${groups.map(g=>`<option value="${esc(g)}" ${g===groupFilter?'selected':''}>${esc(g)}</option>`).join('')}</select></div><div><label for="application-filter">申込状況</label><select id="application-filter"><option value="">申込状況：すべて</option><option value="未確認" ${applicationFilter==='未確認'?'selected':''}>未確認</option><option value="本日締切未確認" ${applicationFilter==='本日締切未確認'?'selected':''}>本日締切で未確認</option><option value="申込済み" ${applicationFilter==='申込済み'?'selected':''}>申込済み</option><option value="申込不要" ${applicationFilter==='申込不要'?'selected':''}>申込不要</option></select></div></div><div class="my-filters" role="group" aria-label="自分の状況で絞り込み">${['すべて','参戦予定','未回答','自分の余りあり'].map(f=>`<button type="button" data-my-filter="${f}" aria-pressed="${myFilter===f}">${f}</button>`).join('')}</div></div></div>
